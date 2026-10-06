@@ -31,6 +31,7 @@ MANIFEST
 #   before PyInstaller builds the exe, so as to inject date/other infos into it.
 *.manifest
 *.spec
+!TempleAccounts.spec
 
 # Installer logs
 pip-log.txt
@@ -239,6 +240,7 @@ temple.lock
 temple.log
 TempleAccounts.exe
 TempleAccounts.app/
+TempleAccounts.app.zip
 TempleAccounts-macos.zip
 dist/
 dist/data/

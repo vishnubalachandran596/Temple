@@ -36,13 +36,13 @@ https://github.com/vishnubalachandran596/Temple/releases/latest/download/TempleA
 
 ## Mac app (Apple Silicon)
 
-https://github.com/vishnubalachandran596/Temple/releases/latest/download/TempleAccounts-macos.zip
+https://github.com/vishnubalachandran596/Temple/releases/latest/download/TempleAccounts.app.zip
 
-Unzip, then double-click **Open Temple Accounts.command**. That clears macOS download quarantine and starts the app.
+GitHub can only attach a file, so the download is `TempleAccounts.app` inside a zip. Unzip and double-click **TempleAccounts.app**. First time: right-click → Open if macOS blocks it.
 
-A signature Gatekeeper fully trusts needs a paid [Apple Developer](https://developer.apple.com) account (~$99/year) plus notarization. This Mac build is **ad-hoc signed** only. If you later have a Developer ID certificate, we can wire it into GitHub Actions.
+A signature Gatekeeper fully trusts needs a paid [Apple Developer](https://developer.apple.com) account (~$99/year) plus notarization. This Mac build is **ad-hoc signed** only.
 
 Each push to `main` rebuilds both files.
 
 Local Windows (Git Bash): `./build.sh`  
-Local Mac: `./build-mac.sh`
+Local Mac: `./build-mac.sh` (writes `dist/TempleAccounts.app`)

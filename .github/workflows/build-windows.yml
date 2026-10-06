@@ -40,11 +40,11 @@ jobs:
         run: |
           chmod +x build-mac.sh
           ./build-mac.sh
-          test -f dist/TempleAccounts-macos.zip
+          test -d dist/TempleAccounts.app
       - uses: actions/upload-artifact@v4
         with:
           name: macos-app
-          path: dist/TempleAccounts-macos.zip
+          path: dist/TempleAccounts.app
           if-no-files-found: error
 
   release:
@@ -59,7 +59,10 @@ jobs:
         run: |
           ls -la dist
           test -f dist/TempleAccounts.exe
-          test -f dist/TempleAccounts-macos.zip
+          test -d dist/TempleAccounts.app
+          # GitHub Releases can only attach files, not a .app folder.
+          (cd dist && zip -r TempleAccounts.app.zip TempleAccounts.app)
+          test -f dist/TempleAccounts.app.zip
       - name: Publish downloadable release
         uses: softprops/action-gh-release@v2
         with:
@@ -70,14 +73,13 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             dist/TempleAccounts.exe
-            dist/TempleAccounts-macos.zip
+            dist/TempleAccounts.app.zip
           body: |
             Download from Assets below.
 
             **Windows:** [TempleAccounts.exe](https://github.com/${{ github.repository }}/releases/latest/download/TempleAccounts.exe)
 
-            **Mac (Apple Silicon):** [TempleAccounts-macos.zip](https://github.com/${{ github.repository }}/releases/latest/download/TempleAccounts-macos.zip)
-            Unzip, then double-click **Open Temple Accounts.command**. That clears the download quarantine and launches the app.
-            Or right-click `TempleAccounts.app` → Open. A paid Apple Developer ID is required for a fully trusted signature; this build is ad-hoc signed.
+            **Mac (Apple Silicon):** [TempleAccounts.app.zip](https://github.com/${{ github.repository }}/releases/latest/download/TempleAccounts.app.zip)
+            Unzip and double-click **TempleAccounts.app**. First time: right-click → Open if macOS blocks it. This build is ad-hoc signed (no Apple Developer ID).
 
-            Double-click opens http://127.0.0.1:8765 in a browser tab. `data/` is created next to the app.
+            Double-click opens http://127.0.0.1:8765 in Google Chrome. `data/` is created next to the app.

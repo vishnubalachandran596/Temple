@@ -20,10 +20,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 
 # onedir .app is reliable on macOS; onefile+windowed often exits immediately.
-pyinstaller --noconfirm --clean --onedir --windowed --name TempleAccounts \
-  --osx-bundle-identifier com.chittalloor.templeaccounts \
-  --hidden-import openpyxl.cell._writer \
-  --add-data "web:web" app.py
+pyinstaller --noconfirm --clean TempleAccounts.spec
 
 APP="dist/TempleAccounts.app"
 if [ ! -d "$APP" ]; then
@@ -32,18 +29,16 @@ if [ ! -d "$APP" ]; then
   exit 1
 fi
 
-# Ad-hoc sign (no Apple Developer ID). Trusted Developer ID + notarization
-# needs a paid Apple account; until then this plus the Open helper is the path.
+# Windowless server apps get quit by macOS unless these are false.
+PLIST="$APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Delete :NSSupportsAutomaticTermination" "$PLIST" 2>/dev/null || true
+/usr/libexec/PlistBuddy -c "Add :NSSupportsAutomaticTermination bool false" "$PLIST"
+/usr/libexec/PlistBuddy -c "Delete :NSSupportsSuddenTermination" "$PLIST" 2>/dev/null || true
+/usr/libexec/PlistBuddy -c "Add :NSSupportsSuddenTermination bool false" "$PLIST"
+
+# Ad-hoc sign (no Apple Developer ID).
 codesign --force --deep --sign - "$APP"
 xattr -cr "$APP" || true
 
-STAGE="dist/TempleAccounts-mac"
-rm -rf "$STAGE"
-mkdir -p "$STAGE"
-cp -R "$APP" "$STAGE/"
-cp "packaging/Open Temple Accounts.command" "$STAGE/"
-chmod +x "$STAGE/Open Temple Accounts.command"
-
-ditto -c -k --keepParent "$STAGE" dist/TempleAccounts-macos.zip
-echo "Built $APP and dist/TempleAccounts-macos.zip"
-echo "After unzip: double-click 'Open Temple Accounts.command' (or right-click the .app → Open)."
+echo "Built $APP"
+echo "Double-click TempleAccounts.app. First time: right-click → Open if macOS blocks it."

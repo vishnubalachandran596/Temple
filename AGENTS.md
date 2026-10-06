@@ -18,9 +18,8 @@ Remote: `git@github.com:vishnubalachandran596/Temple.git` (`main`).
 |------|------|
 | `app.py` | Server, JSON/Excel, uniqueness, pivots, quit, packaging paths |
 | `web/` | UI (served as static files) |
-| `packaging/Open Temple Accounts.command` | Mac Gatekeeper opener |
 | `build.sh` | Local Windows exe |
-| `build-mac.sh` | Local Mac `.app` + zip |
+| `build-mac.sh` | Local Mac `.app` |
 | `.github/workflows/build-windows.yml` | Job name **Build apps** — Windows + Mac + `latest` release |
 
 ## How data works
@@ -47,7 +46,7 @@ Seeded masters are empty. Opening cash/bank start at 0. FY start defaults to 1 A
 - Non-variable price is read-only on orders/expenses and copied from the master when the item is chosen.
 - Payment: **Cash** is cash; anything else (Bank, UPI, Cheque) is bank for opening/closing boxes.
 - Pivots: monthly and yearly. Filters for period + pooja + expense. Opening box is previous period’s closing (cash/bank split). Year filter is financial year (`2026–27`), not calendar year.
-- **Language** (`settings.language`: `en` | `ml`) is the header combo. UI chrome uses `data-i18n`. Pooja and expense item **English** lives in `name` (canonical, uniqueness). **Malayalam** lives in `nameMl` (editable on Poojas / Expense items). Known seed names get a default `nameMl`; custom English names copy into `nameMl` until the user edits them. Switching to Malayalam fills empty/`name`-equal `nameMl` from that map. Orders, expenses, pivots, and Excel show the **current** language via `displayName` / `item_label`. Operating Excel still keeps `nameEn` + `nameMl` so a language toggle does not wipe the other. **Export** is the selected language only (no `nameEn`/`nameMl` columns). Sheet names and column keys stay English for parse. Do not read `$("flt-lang")` as a `<select>` — it is a combo host.
+- Language (`settings.language`: `en` | `ml`) is the header combo. UI chrome uses `data-i18n`. Pooja and expense item **English** lives in `name` (canonical, uniqueness). **Malayalam** lives in `nameMl`. Devotee/person names and the temple name are stored in Latin; Malayalam is a display conversion, and switching back to English romanizes any Malayalam text. **Temple name** is editable in the header (`#set-temple` → `settings.templeName`).
 
 ## UI conventions
 
@@ -60,14 +59,15 @@ Seeded masters are empty. Opening cash/bank start at 0. FY start defaults to 1 A
 ## Packaging
 
 - **Windows:** PyInstaller `--onefile --noconsole`. `--add-data "web;web"`.
-- **Mac:** `--onedir --windowed` `.app`. **Never** onefile+windowed (exits immediately). Ad-hoc `codesign --sign -` only — there is **no Apple Developer account**. Ship `Open Temple Accounts.command` in the zip (clears quarantine, then `open` the app).
+- **Mac:** `--onedir --windowed` `.app`. **Never** onefile+windowed (exits immediately). Ad-hoc `codesign --sign -` only — there is **no Apple Developer account**. Ship the `.app` only (no zip, no helper `.command`). First launch may need right-click → Open because of Gatekeeper.
 - Frozen Mac `print()` crashes if stdout is None — `configure_stdio()` must run before any print, logging to `temple.log` beside the app.
-- `app_dir()`: inside `.app/Contents/MacOS/` return the folder that **contains** the `.app`, so `data/` sits next to the bundle.
+- `app_dir()`: inside `.app/Contents/MacOS/` return the folder that **contains** the `.app`, so `data/` sits next to the bundle. If that folder is not writable, use `~/Library/Application Support/TempleAccounts`.
+- Set `NSSupportsAutomaticTermination` and `NSSupportsSuddenTermination` to false so macOS does not quit the windowless server. On Mac, open **Google Chrome** when it is installed.
 
 Push to `main` rebuilds both artifacts and overwrites GitHub release tag `latest`.
 
 - Windows: https://github.com/vishnubalachandran596/Temple/releases/latest/download/TempleAccounts.exe
-- Mac: https://github.com/vishnubalachandran596/Temple/releases/latest/download/TempleAccounts-macos.zip
+- Mac: https://github.com/vishnubalachandran596/Temple/releases/latest/download/TempleAccounts.app.zip
 
 ## How to run and verify
 

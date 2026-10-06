@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import uuid
 import webbrowser
 import zipfile
@@ -177,6 +178,34 @@ _VOW = (
     ("a", "", "അ"), ("e", "േ", "ഏ"), ("i", "ി", "ഇ"), ("o", "ോ", "ഓ"), ("u", "ു", "ഉ"),
 )
 _CHILLU = {"ന്": "ൻ", "ര്": "ർ", "ല്": "ൽ", "ള്": "ൾ", "ണ്": "ൺ"}
+_CHILLU_EN = {"ൻ": "n", "ർ": "r", "ൽ": "l", "ൾ": "l", "ൺ": "n"}
+_PERSON_EN = {ml: en for en, ml in _PERSON_ML}
+
+
+def _build_cons_body_en() -> tuple[dict[str, str], tuple[str, ...]]:
+    skip = {"c", "w", "z", "q"}
+    body_en: dict[str, str] = {}
+    for en in _CONS:
+        if en in skip:
+            continue
+        ml = _CONS_ML[en]
+        body = ml[:-1] if ml.endswith("്") else ml
+        if body not in body_en:
+            body_en[body] = en
+    keys = tuple(sorted(body_en, key=len, reverse=True))
+    return body_en, keys
+
+
+_CONS_BODY_EN, _CONS_BODIES = _build_cons_body_en()
+_MATRA_EN = {"െ": "e", "ൊ": "o", "ൌ": "au", "ൃ": "ri"}
+_IND_EN = {"എ": "e", "ഒ": "o"}
+for _latin, _matra, _ind in _VOW:
+    if _matra and _matra not in _MATRA_EN:
+        _MATRA_EN[_matra] = _latin
+    if _ind and _ind not in _IND_EN:
+        _IND_EN[_ind] = _latin
+_MATRAS = tuple(sorted(_MATRA_EN, key=len, reverse=True))
+_INDS = tuple(sorted(_IND_EN, key=len, reverse=True))
 
 
 def _match_prefix(s: str, i: int, keys: tuple[str, ...]) -> str:
@@ -237,11 +266,84 @@ def transliterate_ml(s: str) -> str:
     return "".join(out)
 
 
+def _pretty_en(s: str) -> str:
+    def cap(m: re.Match) -> str:
+        w = m.group(0)
+        return w[:1].upper() + w[1:].lower()
+    return re.sub(r"[A-Za-z]+", cap, s)
+
+
+def _phonetic_en(word: str) -> str:
+    s = (word or "").replace("\u200c", "").replace("\u200d", "")
+    i = 0
+    out: list[str] = []
+    while i < len(s):
+        ch = s[i]
+        if ch in _CHILLU_EN:
+            out.append(_CHILLU_EN[ch])
+            i += 1
+            continue
+        ind = _match_prefix(s, i, _INDS)
+        if ind:
+            out.append(_IND_EN[ind])
+            i += len(ind)
+            continue
+        cons = _match_prefix(s, i, _CONS_BODIES)
+        if cons:
+            i += len(cons)
+            out.append(_CONS_BODY_EN[cons])
+            if i < len(s) and s[i] == "്":
+                i += 1
+                continue
+            mat = _match_prefix(s, i, _MATRAS)
+            if mat:
+                out.append(_MATRA_EN[mat])
+                i += len(mat)
+            else:
+                out.append("a")
+            continue
+        out.append(s[i])
+        i += 1
+    return "".join(out)
+
+
+def transliterate_en(s: str) -> str:
+    s = s or ""
+    if not is_ml_text(s):
+        return s
+    parts = re.split(r"([^\u0d00-\u0d7fA-Za-z]+)", s)
+    out = []
+    for part in parts:
+        if not part:
+            continue
+        if not is_ml_text(part):
+            out.append(part)
+            continue
+        hit = _PERSON_EN.get(part) or NAME_EN.get(part)
+        out.append(hit if hit else _phonetic_en(part))
+    return _pretty_en("".join(out))
+
+
+def person_stored(s: str) -> str:
+    s = (s or "").strip()
+    if not s:
+        return ""
+    if is_ml_text(s):
+        return transliterate_en(s)
+    return s
+
+
 def person_label(s: str, lang: str) -> str:
     s = (s or "").strip()
-    if lang != "ml" or not s or is_ml_text(s):
-        return s
-    return transliterate_ml(s)
+    if not s:
+        return ""
+    if lang == "ml":
+        if is_ml_text(s):
+            return s
+        return transliterate_ml(s)
+    if is_ml_text(s):
+        return transliterate_en(s)
+    return s
 
 
 def lang_of(state: dict) -> str:
@@ -276,16 +378,21 @@ def default_ml_name(en: str) -> str:
 def item_label(item: dict, lang: str) -> str:
     if lang == "ml":
         return (item.get("nameMl") or default_ml_name(item.get("name") or "") or "").strip()
-    return (item.get("name") or "").strip()
+    en = (item.get("name") or "").strip()
+    if is_ml_text(en):
+        return transliterate_en(en)
+    return en
 
 
 def split_master_names(displayed: str, en: str, ml: str) -> tuple[str, str]:
     displayed, en, ml = displayed.strip(), en.strip(), ml.strip()
     if not en:
         if is_ml_text(displayed):
-            en = NAME_EN.get(displayed) or displayed
+            en = NAME_EN.get(displayed) or transliterate_en(displayed)
         else:
             en = displayed
+    if is_ml_text(en):
+        en = NAME_EN.get(en) or transliterate_en(en)
     if not ml:
         if is_ml_text(displayed):
             ml = displayed
@@ -329,6 +436,7 @@ _last_excel_write = 0.0
 _excel_error = ""
 _httpd = None
 STATE = None
+_data_root = None
 
 
 def app_dir() -> Path:
@@ -347,12 +455,32 @@ def web_dir() -> Path:
     return Path(__file__).resolve().parent / "web"
 
 
+def _writable_dir(d: Path) -> bool:
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+        probe = d / ".write-test"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+        return True
+    except OSError:
+        return False
+
+
 def data_dir() -> Path:
-    d = app_dir() / "data"
-    d.mkdir(parents=True, exist_ok=True)
-    (d / "backups").mkdir(exist_ok=True)
-    (d / "exports").mkdir(exist_ok=True)
-    return d
+    global _data_root
+    if _data_root is not None:
+        return _data_root
+    candidates = [
+        app_dir() / "data",
+        Path.home() / "Library" / "Application Support" / "TempleAccounts",
+    ]
+    for d in candidates:
+        if _writable_dir(d):
+            (d / "backups").mkdir(exist_ok=True)
+            (d / "exports").mkdir(exist_ok=True)
+            _data_root = d
+            return d
+    raise PermissionError("Cannot create a writable data folder")
 
 
 def state_path() -> Path:
@@ -410,6 +538,7 @@ def normalize_state(raw: dict) -> dict:
     s["settings"]["nextReceipt"] = int(s["settings"].get("nextReceipt") or 1)
     lang = (s["settings"].get("language") or "en").strip().lower()
     s["settings"]["language"] = lang if lang in ("en", "ml") else "en"
+    s["settings"]["templeName"] = person_stored(s["settings"].get("templeName") or "")
     if raw.get("poojas") is not None:
         s["poojas"] = raw["poojas"]
     if raw.get("expenseItems") is not None:
@@ -440,11 +569,13 @@ def normalize_state(raw: dict) -> dict:
         o.setdefault("paymentMode", "Cash")
         o.setdefault("nakshathra", "")
         o.setdefault("name", "")
+        o["name"] = person_stored(o.get("name") or "")
     for e in s["expenses"]:
         e.setdefault("id", new_id())
         e["amount"] = float(e.get("amount") or 0)
         e.setdefault("paymentMode", "Cash")
         e.setdefault("person", "")
+        e["person"] = person_stored(e.get("person") or "")
         e.setdefault("remarks", "")
     return s
 
@@ -1074,7 +1205,9 @@ def build_workbook(state: dict, for_export: bool = False) -> Workbook:
 
     ws = wb.active
     ws.title = "Settings"
-    write_kv_sheet(ws, state["settings"])
+    settings_out = dict(state["settings"])
+    settings_out["templeName"] = person_label(settings_out.get("templeName") or "", lang)
+    write_kv_sheet(ws, settings_out)
 
     def pooja_freq(p):
         return vocab_label(p.get("frequency") or "day", FREQ_ML, lang)
@@ -1405,6 +1538,8 @@ def parse_workbook(path: Path) -> dict:
                     state["settings"][k] = as_float(v)
                 elif k == "nextReceipt":
                     state["settings"][k] = int(as_float(v) or 1)
+                elif k == "templeName":
+                    state["settings"][k] = person_stored(as_str(v))
                 else:
                     state["settings"][k] = as_str(v)
 
@@ -1450,7 +1585,7 @@ def parse_workbook(path: Path) -> dict:
             "periodStart": as_str(row.get("periodStart"))[:10],
             "periodEnd": as_str(row.get("periodEnd"))[:10],
             "amount": as_float(row.get("amount")),
-            "name": as_str(row.get("name")),
+            "name": person_stored(as_str(row.get("name"))),
             "nakshathra": nak,
             "paymentMode": pay,
             "refNumber": as_str(row.get("refNumber")),
@@ -1463,7 +1598,7 @@ def parse_workbook(path: Path) -> dict:
                 "date": as_str(row.get("date"))[:10],
                 "itemId": as_str(row.get("itemId")),
                 "amount": as_float(row.get("amount")),
-                "person": as_str(row.get("person")),
+                "person": person_stored(as_str(row.get("person"))),
                 "remarks": as_str(row.get("remarks")),
                 "paymentMode": pay,
             })
@@ -1756,15 +1891,14 @@ def _shutdown():
     os._exit(0)
 
 
-def already_running() -> bool:
-    import socket
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        sock.bind((HOST, PORT))
-        sock.close()
-        return False
-    except OSError:
-        return True
+def _chrome_app() -> str:
+    for p in (
+        Path("/Applications/Google Chrome.app"),
+        Path.home() / "Applications" / "Google Chrome.app",
+    ):
+        if p.is_dir():
+            return str(p)
+    return ""
 
 
 def open_browser():
@@ -1772,50 +1906,66 @@ def open_browser():
         return
     try:
         if sys.platform == "darwin":
-            subprocess.Popen(["open", URL])
-        else:
-            webbrowser.open(URL)
+            chrome = _chrome_app()
+            if chrome:
+                subprocess.run(["open", "-a", chrome, URL], check=False)
+            else:
+                subprocess.run(["open", URL], check=False)
+            return
+        webbrowser.open(URL)
     except Exception:
-        pass
+        try:
+            webbrowser.open(URL)
+        except Exception:
+            pass
 
 
 def configure_stdio():
     """Windowed Mac apps have stdout/stderr = None; print() would crash on launch."""
     if sys.stdout is not None and sys.stderr is not None:
         return
-    try:
-        log_path = app_dir() / "temple.log"
-        logf = log_path.open("a", encoding="utf-8", buffering=1)
-        if sys.stdout is None:
-            sys.stdout = logf
-        if sys.stderr is None:
-            sys.stderr = logf
-    except Exception:
-        devnull = open(os.devnull, "w")
-        if sys.stdout is None:
-            sys.stdout = devnull
-        if sys.stderr is None:
-            sys.stderr = devnull
+    logf = None
+    for path in (
+        app_dir() / "temple.log",
+        Path.home() / "Library" / "Logs" / "temple-accounts.log",
+    ):
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            logf = path.open("a", encoding="utf-8", buffering=1)
+            break
+        except OSError:
+            continue
+    if logf is None:
+        logf = open(os.devnull, "w")
+    if sys.stdout is None:
+        sys.stdout = logf
+    if sys.stderr is None:
+        sys.stderr = logf
 
 
 def main():
     global STATE, _httpd, _last_excel_write
     configure_stdio()
-    os.chdir(app_dir())
+    try:
+        os.chdir(app_dir())
+    except OSError:
+        pass
     data_dir()
-    if already_running():
-        open_browser()
-        print(f"Already running — opened {URL}", flush=True)
-        return
     STATE = load_state_from_disk()
     if STATE is not None:
         save_state(schedule_excel=True)
         if operating_path().exists():
             _last_excel_write = operating_path().stat().st_mtime
     TCPServer.allow_reuse_address = False
-    _httpd = ThreadingHTTPServer((HOST, PORT), Handler)
+    try:
+        _httpd = ThreadingHTTPServer((HOST, PORT), Handler)
+    except OSError:
+        open_browser()
+        print(f"Already running — opened {URL}", flush=True)
+        time.sleep(1.2)
+        return
     print(f"Temple Accounts at {URL}", flush=True)
-    threading.Timer(0.4, open_browser).start()
+    threading.Timer(0.3, open_browser).start()
     try:
         _httpd.serve_forever()
     except KeyboardInterrupt:
@@ -1823,6 +1973,7 @@ def main():
 
 
 if __name__ == "__main__":
+    configure_stdio()
     try:
         main()
     except Exception:

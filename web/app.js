@@ -72,6 +72,7 @@
       createExcel: "Create new Excel",
       useExisting: "Use existing Excel",
       language: "Language",
+      templeNameLabel: "Temple name",
       openingCash: "Opening cash",
       openingBank: "Opening bank",
       fyStart: "FY start",
@@ -241,8 +242,10 @@
   }
   function displayName(item) {
     if (!item) return "";
-    if (lang() === "ml") return (item.nameMl || NAME_ML[item.name] || item.name || "").trim();
-    return (item.name || "").trim();
+    if (lang() === "ml") return (item.nameMl || NAME_ML[item.name] || transliterateMl(item.name || "") || "").trim();
+    const en = (item.name || "").trim();
+    if (isMlText(en)) return transliterateEn(en);
+    return en;
   }
   function isMlText(s) {
     return /[\u0D00-\u0D7F]/.test(s || "");
@@ -273,6 +276,32 @@
     ["o", "ോ", "ഓ"], ["u", "ു", "ഉ"],
   ];
   const CHILLU = { "ന്": "ൻ", "ര്": "ർ", "ല്": "ൽ", "ള്": "ൾ", "ണ്": "ൺ" };
+  const SKIP_CONS = { c: 1, w: 1, z: 1, q: 1 };
+  const CONS_BODY_EN = {};
+  const CONS_BODIES = [];
+  CONS.forEach((x) => {
+    if (SKIP_CONS[x[0]]) return;
+    let body = x[1];
+    if (body.charAt(body.length - 1) === "്") body = body.slice(0, -1);
+    if (!CONS_BODY_EN[body]) {
+      CONS_BODY_EN[body] = x[0];
+      CONS_BODIES.push(body);
+    }
+  });
+  CONS_BODIES.sort((a, b) => b.length - a.length);
+  const MATRA_EN = { "െ": "e", "ൊ": "o", "ൌ": "au", "ൃ": "ri" };
+  const IND_EN = { "എ": "e", "ഒ": "o" };
+  VOW.forEach((x) => {
+    if (x[1] && !MATRA_EN[x[1]]) MATRA_EN[x[1]] = x[0];
+    if (x[2] && !IND_EN[x[2]]) IND_EN[x[2]] = x[0];
+  });
+  const MATRAS = Object.keys(MATRA_EN).sort((a, b) => b.length - a.length);
+  const INDS = Object.keys(IND_EN).sort((a, b) => b.length - a.length);
+  const CHILLU_EN = { "ൻ": "n", "ർ": "r", "ൽ": "l", "ൾ": "l", "ൺ": "n" };
+  const PERSON_EN = {};
+  PERSON_ML.forEach((x) => {
+    if (!PERSON_EN[x[1]]) PERSON_EN[x[1]] = x[0];
+  });
   function matchPrefix(s, i, keys) {
     for (let k = 0; k < keys.length; k++) {
       const key = keys[k];
@@ -331,16 +360,80 @@
       return phoneticMl(part);
     }).join("");
   }
+  function prettyEn(s) {
+    return String(s || "").replace(/[A-Za-z]+/g, (w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase());
+  }
+  function phoneticEn(word) {
+    const s = String(word || "").replace(/[\u200C\u200D]/g, "");
+    let i = 0;
+    let out = "";
+    while (i < s.length) {
+      const ch = s.charAt(i);
+      if (CHILLU_EN[ch]) {
+        out += CHILLU_EN[ch];
+        i += 1;
+        continue;
+      }
+      const ind = matchPrefix(s, i, INDS);
+      if (ind) {
+        out += IND_EN[ind];
+        i += ind.length;
+        continue;
+      }
+      const cons = matchPrefix(s, i, CONS_BODIES);
+      if (cons) {
+        i += cons.length;
+        out += CONS_BODY_EN[cons];
+        if (s.charAt(i) === "്") {
+          i += 1;
+          continue;
+        }
+        const mat = matchPrefix(s, i, MATRAS);
+        if (mat) {
+          out += MATRA_EN[mat];
+          i += mat.length;
+        } else {
+          out += "a";
+        }
+        continue;
+      }
+      out += ch;
+      i += 1;
+    }
+    return out;
+  }
+  function transliterateEn(s) {
+    s = String(s || "");
+    if (!isMlText(s)) return s;
+    return prettyEn(s.split(/([^\u0D00-\u0D7FA-Za-z]+)/).map((part) => {
+      if (!part) return "";
+      if (!isMlText(part)) return part;
+      if (PERSON_EN[part]) return PERSON_EN[part];
+      if (EN_FROM_ML[part]) return EN_FROM_ML[part];
+      return phoneticEn(part);
+    }).join(""));
+  }
+  function storePerson(typed) {
+    const v = (typed || "").trim();
+    if (!v) return "";
+    if (isMlText(v)) return transliterateEn(v);
+    return v;
+  }
   function personLabel(s) {
     s = (s || "").trim();
-    if (lang() !== "ml" || !s || isMlText(s)) return s;
-    return transliterateMl(s);
+    if (!s) return "";
+    if (lang() === "ml") {
+      if (isMlText(s)) return s;
+      return transliterateMl(s);
+    }
+    if (isMlText(s)) return transliterateEn(s);
+    return s;
   }
   function commitPerson(row, key, typed) {
     if (!row) return;
     const raw = (row[key] || "").trim();
-    if (lang() === "ml" && typed === personLabel(raw) && !isMlText(raw)) return;
-    row[key] = typed;
+    if ((typed || "").trim() === personLabel(raw) && !isMlText(raw)) return;
+    row[key] = storePerson(typed);
   }
   function itemOption(item) {
     return {
@@ -364,28 +457,50 @@
       const en = (p.name || "").trim();
       const ml = (p.nameMl || "").trim();
       if (isStockMl(en, ml)) p.nameMl = autoMl(en);
+      if (!en || isMlText(en)) p.name = EN_FROM_ML[ml] || transliterateEn(ml || en) || en;
     });
     (state.expenseItems || []).forEach((it) => {
       const en = (it.name || "").trim();
       const ml = (it.nameMl || "").trim();
       if (isStockMl(en, ml)) it.nameMl = autoMl(en);
+      if (!en || isMlText(en)) it.name = EN_FROM_ML[ml] || transliterateEn(ml || en) || en;
     });
+    (state.orders || []).forEach((o) => {
+      if (isMlText(o.name)) o.name = storePerson(o.name);
+    });
+    (state.expenses || []).forEach((e) => {
+      if (isMlText(e.person)) e.person = storePerson(e.person);
+    });
+    if (state.settings && isMlText(state.settings.templeName)) {
+      state.settings.templeName = storePerson(state.settings.templeName);
+    }
   }
   function writeMasterName(item, typed) {
     const v = (typed || "").trim();
     if (lang() === "ml") {
       item.nameMl = v;
       const placeholders = ["New pooja", "New expense"];
-      if (!(item.name || "").trim() || placeholders.indexOf(item.name) >= 0) {
-        item.name = EN_FROM_ML[v] || item.name || v;
+      if (!(item.name || "").trim() || placeholders.indexOf(item.name) >= 0 || isMlText(item.name)) {
+        item.name = EN_FROM_ML[v] || transliterateEn(v) || item.name || v;
       }
     } else {
+      const stored = isMlText(v) ? (EN_FROM_ML[v] || transliterateEn(v) || v) : v;
       const old = item.name || "";
-      item.name = v;
+      item.name = stored;
       if (isStockMl(old, item.nameMl || "")) {
-        item.nameMl = autoMl(v);
+        item.nameMl = autoMl(stored);
       }
     }
+  }
+  function paintTemple() {
+    if (!state) return;
+    const raw = (state.settings.templeName || "").trim();
+    const title = $("temple-title");
+    if (title) title.textContent = raw ? personLabel(raw) : t("templeName");
+    const el = $("set-temple");
+    if (!el || document.activeElement === el) return;
+    el.value = raw ? personLabel(raw) : "";
+    el.placeholder = t("templeName");
   }
   function applyI18n() {
     document.documentElement.lang = lang();
@@ -395,8 +510,7 @@
       if (text) el.textContent = text;
     });
     if (state) {
-      const temple = state.settings.templeName || "";
-      $("temple-title").textContent = temple || t("templeName");
+      paintTemple();
       const fy = (state.settings.fyStart || "").slice(0, 4);
       $("fy-line").textContent = fy ? t("fyLine").replace("{fy}", fy + "–" + String(Number(fy) + 1).slice(2)) : "";
     }
@@ -1602,6 +1716,19 @@
       state.settings.fyStart = $("set-fy").value;
       scheduleSave();
     });
+  });
+  $("set-temple").addEventListener("input", () => {
+    if (!state) return;
+    commitPerson(state.settings, "templeName", $("set-temple").value);
+    const raw = (state.settings.templeName || "").trim();
+    $("temple-title").textContent = raw ? personLabel(raw) : t("templeName");
+    scheduleSave();
+  });
+  $("set-temple").addEventListener("change", () => {
+    if (!state) return;
+    commitPerson(state.settings, "templeName", $("set-temple").value);
+    paintTemple();
+    scheduleSave();
   });
 
   $("btn-export").addEventListener("click", async () => {
