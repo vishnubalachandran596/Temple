@@ -1,0 +1,83 @@
+name: Build apps
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install and build
+        shell: pwsh
+        run: |
+          python -m venv .venv
+          .\.venv\Scripts\pip install -r requirements.txt
+          .\.venv\Scripts\pyinstaller --noconfirm --clean --onefile --noconsole --name TempleAccounts --hidden-import openpyxl.cell._writer --add-data "web;web" app.py
+          if (-not (Test-Path dist\TempleAccounts.exe)) { throw "exe was not built" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-exe
+          path: dist/TempleAccounts.exe
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install and build
+        run: |
+          chmod +x build-mac.sh
+          ./build-mac.sh
+          test -f dist/TempleAccounts-macos.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-app
+          path: dist/TempleAccounts-macos.zip
+          if-no-files-found: error
+
+  release:
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: dist
+      - name: List artifacts
+        run: |
+          ls -la dist
+          test -f dist/TempleAccounts.exe
+          test -f dist/TempleAccounts-macos.zip
+      - name: Publish downloadable release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Latest apps
+          target_commitish: ${{ github.sha }}
+          make_latest: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/TempleAccounts.exe
+            dist/TempleAccounts-macos.zip
+          body: |
+            Download from Assets below.
+
+            **Windows:** [TempleAccounts.exe](https://github.com/${{ github.repository }}/releases/latest/download/TempleAccounts.exe)
+
+            **Mac (Apple Silicon):** [TempleAccounts-macos.zip](https://github.com/${{ github.repository }}/releases/latest/download/TempleAccounts-macos.zip)
+            Unzip, then double-click **Open Temple Accounts.command**. That clears the download quarantine and launches the app.
+            Or right-click `TempleAccounts.app` → Open. A paid Apple Developer ID is required for a fully trusted signature; this build is ad-hoc signed.
+
+            Double-click opens http://127.0.0.1:8765 in a browser tab. `data/` is created next to the app.
