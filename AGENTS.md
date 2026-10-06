@@ -27,14 +27,14 @@ Remote: `git@github.com:vishnubalachandran596/Temple.git` (`main`).
 JSON is the source of truth. Excel is a live working copy.
 
 1. First run: **Create new** (empty pooja and expense lists; opening cash/bank 0; temple name blank) or **Use existing** (user workbook).
-2. Existing file is copied to `data/source.xlsx` (never overwritten) and `data/operating.xlsx` (live).
+2. Existing file is loaded into `data/operating.xlsx` (live). That opened file is the source; there is no separate original to restore.
 3. Every UI save writes `data/state.json`, then debounces a rewrite of `operating.xlsx`.
-4. Window focus calls `POST /api/reload-excel`. If Excel is newer than our last write, parse it back into JSON (user may have edited in Excel). **Do not** let that live reload change `settings.language` or replace pooja/expense `name`/`nameMl` with display labels the app itself wrote. Combo ids (frequency, pooja, payment, …) stay as selected in the UI. Only **Import / Open another Excel** replaces those from a workbook. If Excel has the file open, write fails — banner: close Excel, then Save.
-5. **Export** builds a **new** xlsx from current JSON. It must not overwrite source or operating.
+4. Window focus calls `POST /api/reload-excel`. If Excel is newer than our last write, parse it back into JSON (user may have edited in Excel). **Do not** let that live reload change `settings.language` or replace pooja/expense `name`/`nameMl` with display labels the app itself wrote. Combo ids (frequency, pooja, payment, …) stay as selected in the UI. Only **Import / Open** replaces those from a workbook. If Excel has the file open, write fails — banner: close Excel, then Save.
+5. **Export** builds a **new** xlsx from current JSON. It must not overwrite operating.
 
 `data/` lives next to the exe / next to `TempleAccounts.app` (parent of the `.app` bundle), or next to `app.py` in dev. Gitignore: `data/`, `*.xlsx`, `temple.log`, `dist/`. Never commit devotee names, amounts, or workbooks.
 
-Seeded masters are empty. Opening cash/bank start at 0. FY start defaults to 1 April of the current financial year. Temple name is blank until the user sets it.
+Seeded masters are empty. Opening cash/bank start at 0. Header **From / To** is a view/export filter (`settings.dateFrom` / `dateTo`); it does not delete rows. For each duration, opening cash and bank can be set while they are still 0; a non-zero value (including negative) locks that field for that start date. Temple name is blank until the user sets it.
 
 ## Product rules
 
@@ -43,10 +43,12 @@ Seeded masters are empty. Opening cash/bank start at 0. FY start defaults to 1 A
 - Pooja **names** unique. Expense item **names** unique.
 - Booking uniqueness is by **pooja + overlapping period**, not by name of devotee. `frequency === "one"` or `duplicatesAllowed` skips the clash check. Period depends on frequency: one/day = that date; month = that calendar month; year = that year; duration = start–end.
 - Incomplete rows: if the user started an order (name or nakshathra) it must have date, pooja, name, nakshathra, payment. Same idea for expenses (person/remarks → date, item, person, remarks).
-- Non-variable price is read-only on orders/expenses and copied from the master when the item is chosen.
+- Order amount is always copied from the pooja price and is read-only. Changing the pooja (or its price) updates those orders. Expense amount is read-only when the item is not variable, and copied from the master when chosen.
 - Payment: **Cash** is cash; anything else (Bank, UPI, Cheque) is bank for opening/closing boxes.
-- Pivots: monthly and yearly. Filters for period + pooja + expense. Opening box is previous period’s closing (cash/bank split). Year filter is financial year (`2026–27`), not calendar year.
-- Language (`settings.language`: `en` | `ml`) is the header combo. UI chrome uses `data-i18n`. Pooja and expense item **English** lives in `name` (canonical, uniqueness). **Malayalam** lives in `nameMl`. Devotee/person names and the temple name are stored in Latin; Malayalam is a display conversion, and switching back to English romanizes any Malayalam text. **Temple name** is editable in the header (`#set-temple` → `settings.templeName`).
+- Pivots: monthly and the selected date range. Filters for period + pooja + expense. Header opening cash/bank and pivot opening boxes are the position at **From** (prior activity, plus any opening set for that duration). Yearly pivot is that date range, not a financial year.
+- Date range filters Orders, Expenses, Pivots, and **Export** only. `state.json` and `operating.xlsx` keep every order and expense. Export writes a new workbook with in-range rows and opening rolled to From.
+- First launch requires an activation key for this machine’s MAC. The key is Base64(device ID + your unlock phrase + **app version** from `VERSION`). Every launch and API call re-reads this computer’s MAC and rejects a copied license or a key for another version. Mint with `python3 app.py --make-key [mac]`. Later versions use a separate key.
+- Language (`settings.language`: `en` | `ml`) is the header combo. UI chrome uses `data-i18n`. Pooja and expense item **English** lives in `name` (canonical, uniqueness). **Malayalam** lives in `nameMl`. Devotee/person names and the temple name are stored in Latin; Malayalam is a display conversion, and switching back to English romanizes any Malayalam text. **Temple name:** double-click `#temple-title` to edit (`settings.templeName`).
 
 ## UI conventions
 
@@ -58,16 +60,21 @@ Seeded masters are empty. Opening cash/bank start at 0. FY start defaults to 1 A
 
 ## Packaging
 
-- **Windows:** PyInstaller `--onefile --noconsole`. `--add-data "web;web"`.
+- **Windows:** PyInstaller `--onefile --noconsole`. `--add-data "web;web"` and `--add-data "VERSION;."`.
 - **Mac:** `--onedir --windowed` `.app`. **Never** onefile+windowed (exits immediately). Ad-hoc `codesign --sign -` only — there is **no Apple Developer account**. Ship the `.app` only (no zip, no helper `.command`). First launch may need right-click → Open because of Gatekeeper.
 - Frozen Mac `print()` crashes if stdout is None — `configure_stdio()` must run before any print, logging to `temple.log` beside the app.
 - `app_dir()`: inside `.app/Contents/MacOS/` return the folder that **contains** the `.app`, so `data/` sits next to the bundle. If that folder is not writable, use `~/Library/Application Support/TempleAccounts`.
 - Set `NSSupportsAutomaticTermination` and `NSSupportsSuddenTermination` to false so macOS does not quit the windowless server. On Mac, open **Google Chrome** when it is installed.
 
-Push to `main` rebuilds both artifacts and overwrites GitHub release tag `latest`.
+Push to `main` rebuilds both artifacts and overwrites GitHub release tag `latest` (unversioned names).
 
-- Windows: https://github.com/vishnubalachandran596/Temple/releases/latest/download/TempleAccounts.exe
-- Mac: https://github.com/vishnubalachandran596/Temple/releases/latest/download/TempleAccounts.app.zip
+Tag `release/x.y.z` (must match `VERSION`) runs a **separate** workflow that publishes versioned files:
+
+- Windows: `TempleAccounts-x.y.z.exe`
+- Mac: `TempleAccounts-x.y.z.app.zip` (contains `TempleAccounts-x.y.z.app`)
+
+- Latest Windows: https://github.com/vishnubalachandran596/Temple/releases/latest/download/TempleAccounts.exe
+- Latest Mac: https://github.com/vishnubalachandran596/Temple/releases/latest/download/TempleAccounts.app.zip
 
 ## How to run and verify
 
@@ -84,6 +91,6 @@ If you change UI (layout, combo, tabs, pivots), exercise it in the browser: open
 
 ## Git
 
-- Commit / push only when asked. Pushing `main` is how GHA ships new exes.
+- Push / tag only when asked. Pushing `main` ships `latest`. Tagging `release/x.y.z` ships versioned apps.
 - Do not commit `data/`, Excel, `.venv`, `dist/`, logs.
 - Do not force-push `main`.

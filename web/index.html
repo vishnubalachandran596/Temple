@@ -4,13 +4,30 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Temple Accounts</title>
-  <link rel="stylesheet" href="/styles.css?v=temple-name" />
+  <link rel="stylesheet" href="/styles.css?v=100" />
 </head>
 <body>
   <div id="lock-screen" class="overlay hidden">
     <div class="card">
       <h1 data-i18n="alreadyOpen">Already open</h1>
       <p data-i18n="alreadyOpenBody">Temple Accounts is already open in another tab. Close that tab to use this one.</p>
+    </div>
+  </div>
+
+  <div id="activate-screen" class="overlay hidden">
+    <div class="card setup-card">
+      <h1 data-i18n="activateTitle">Activate</h1>
+      <p id="app-version" class="muted app-version"></p>
+      <p data-i18n="activateBody">Send this device ID. Encode it with your unlock key and this app version, then Base64. That key works only on this computer and this version.</p>
+      <p class="muted" data-i18n="deviceId">Device ID</p>
+      <p id="device-id" class="device-id"></p>
+      <label><span data-i18n="activationKey">Activation key</span>
+        <input type="text" id="activate-key" autocomplete="off" spellcheck="false" />
+      </label>
+      <div class="setup-actions">
+        <button type="button" id="btn-activate" class="btn primary" data-i18n="unlock">Unlock</button>
+      </div>
+      <p id="activate-error" class="error"></p>
     </div>
   </div>
 
@@ -31,36 +48,38 @@
 
   <div id="app" class="hidden">
     <header class="top">
-      <div>
-        <h1 id="temple-title">Temple Accounts</h1>
+      <div class="top-brand">
+        <h1 id="temple-title" title="Double-click to edit" spellcheck="false">Temple Accounts</h1>
         <p class="muted" id="fy-line"></p>
+        <p class="muted app-ver" id="app-ver"></p>
       </div>
       <div class="settings-inline">
-        <label><span data-i18n="templeNameLabel">Temple name</span>
-          <input type="text" id="set-temple" autocomplete="off" />
-        </label>
         <label><span data-i18n="language">Language</span>
           <div id="flt-lang" class="combo-host"></div>
         </label>
         <label><span data-i18n="openingCash">Opening cash</span>
-          <input type="number" id="set-cash" min="0" step="0.01" />
+          <input type="number" id="set-cash" step="0.01" />
         </label>
         <label><span data-i18n="openingBank">Opening bank</span>
-          <input type="number" id="set-bank" min="0" step="0.01" />
+          <input type="number" id="set-bank" step="0.01" />
         </label>
-        <label><span data-i18n="fyStart">FY start</span>
-          <input type="date" id="set-fy" />
+        <label><span data-i18n="dateFrom">From</span>
+          <input type="date" id="set-from" />
+        </label>
+        <label><span data-i18n="dateTo">To</span>
+          <input type="date" id="set-to" />
         </label>
       </div>
       <div class="header-actions">
         <span id="save-status" class="save-chip" aria-live="polite"></span>
-        <button type="button" id="btn-export" class="btn" data-i18n="export">Export</button>
-        <button type="button" id="btn-backup" class="btn" data-i18n="backup">Backup</button>
-        <label class="btn"><span data-i18n="openAnother">Open another Excel</span>
+        <button type="button" id="btn-export" class="btn icon-btn" title="Export" aria-label="Export">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 3v12.2l4.2-4.2 1.4 1.4L12 18.4 6.4 12.8l1.4-1.4L11 15.2V3h1zM5 19v2h14v-2H5z"/></svg>
+        </button>
+        <label class="btn" title="Open">
+          <span data-i18n="openAnother">Open</span>
           <input type="file" id="file-open-another" accept=".xlsx" hidden />
         </label>
-        <button type="button" id="btn-restore" class="btn hidden" data-i18n="restoreSource">Restore from source</button>
-        <button type="button" id="btn-quit" class="btn danger" data-i18n="quit">Quit</button>
+        <button type="button" id="btn-quit" class="btn icon-btn danger" title="Quit" aria-label="Quit">×</button>
       </div>
     </header>
     <div id="banner" class="banner hidden"></div>
@@ -217,6 +236,6 @@
       </div>
     </section>
   </div>
-  <script src="/app.js?v=ml-en"></script>
+  <script src="/app.js?v=100"></script>
 </body>
 </html>

@@ -3,6 +3,9 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -16,7 +19,7 @@ import webbrowser
 import zipfile
 from calendar import monthrange
 from copy import deepcopy
-from datetime import datetime
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
@@ -31,6 +34,27 @@ from openpyxl.writer.theme import theme_xml
 HOST = "127.0.0.1"
 PORT = 8765
 URL = f"http://{HOST}:{PORT}"
+
+
+def _read_version_file() -> str:
+    paths = []
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            paths.append(Path(meipass) / "VERSION")
+        paths.append(Path(sys.executable).resolve().parent / "VERSION")
+    paths.append(Path(__file__).resolve().parent / "VERSION")
+    for p in paths:
+        try:
+            text = p.read_text(encoding="utf-8").strip()
+        except Exception:
+            continue
+        if text:
+            return text
+    return "1.0.0"
+
+
+APP_VERSION = _read_version_file()
 
 MAROON = "7B1E1E"
 GOLD = "F4E1B5"
@@ -491,8 +515,77 @@ def operating_path() -> Path:
     return data_dir() / "operating.xlsx"
 
 
-def source_path() -> Path:
-    return data_dir() / "source.xlsx"
+def license_path() -> Path:
+    return data_dir() / "license.json"
+
+
+def normalize_device_id(raw: str) -> str:
+    hex_only = re.sub(r"[^0-9a-fA-F]", "", raw or "").lower()
+    if len(hex_only) == 12:
+        return ":".join(hex_only[i:i + 2] for i in range(0, 12, 2))
+    return (raw or "").strip().lower()
+
+
+def device_id() -> str:
+    node = uuid.getnode()
+    return ":".join(f"{(node >> ele) & 0xff:02x}" for ele in range(40, -1, -8))
+
+
+def _unlock_pw() -> str:
+    return bytes((
+        86, 105, 115, 104, 110, 117, 84, 101, 109, 112, 108, 101,
+        65, 112, 112, 57, 57, 54, 49, 85, 110, 108, 111, 99, 107,
+    )).decode("ascii")
+
+
+def mint_activation_key(dev: str) -> str:
+    """Base64(device ID + unlock key + app version). Keys are version-specific."""
+    raw = (normalize_device_id(dev) + _unlock_pw() + APP_VERSION).encode("utf-8")
+    return base64.b64encode(raw).decode("ascii")
+
+
+def _key_eq(entered: str, expected: str) -> bool:
+    a = hashlib.sha256((entered or "").strip().encode("utf-8")).digest()
+    b = hashlib.sha256((expected or "").strip().encode("utf-8")).digest()
+    return hmac.compare_digest(a, b)
+
+
+def activation_ok(key: str) -> bool:
+    got = "".join((key or "").split())
+    live = device_id()
+    expected = mint_activation_key(live)
+    material = (_unlock_pw() + APP_VERSION).encode("utf-8")
+    hmac_key = base64.b64encode(
+        hmac.new(material, live.encode("utf-8"), hashlib.sha256).digest()
+    ).decode("ascii")
+    return _key_eq(got, expected) or _key_eq(got, hmac_key)
+
+
+def license_is_valid() -> bool:
+    path = license_path()
+    if not path.exists():
+        return False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    if (data.get("appVersion") or APP_VERSION) != APP_VERSION:
+        return False
+    return activation_ok(data.get("key") or "")
+
+
+def save_license(key: str) -> None:
+    data_dir()
+    live = device_id()
+    payload = {
+        "deviceId": live,
+        "appVersion": APP_VERSION,
+        "key": (key or "").strip(),
+        "activatedAt": now_iso(),
+    }
+    tmp = license_path().with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    tmp.replace(license_path())
 
 
 def new_id() -> str:
@@ -503,19 +596,86 @@ def now_iso() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
-def default_fy_start() -> str:
+def default_date_from() -> str:
     today = datetime.now()
     year = today.year if today.month >= 4 else today.year - 1
     return f"{year}-04-01"
+
+
+def default_date_to() -> str:
+    start = datetime.strptime(default_date_from(), "%Y-%m-%d")
+    return (start.replace(year=start.year + 1) - timedelta(days=1)).strftime("%Y-%m-%d")
+
+
+def period_dates(settings: dict | None) -> tuple[str, str]:
+    st = settings or {}
+    df = (st.get("dateFrom") or "").strip()[:10]
+    dt = (st.get("dateTo") or "").strip()[:10]
+    fy = (st.get("fyStart") or "").strip()[:10]
+    if len(df) < 10:
+        df = fy if len(fy) >= 10 else default_date_from()
+    if len(dt) < 10:
+        try:
+            start = datetime.strptime(df, "%Y-%m-%d")
+            dt = (start.replace(year=start.year + 1) - timedelta(days=1)).strftime("%Y-%m-%d")
+        except ValueError:
+            dt = default_date_to()
+    if dt < df:
+        dt = df
+    return df, dt
+
+
+def format_period_label(settings: dict | None) -> str:
+    df, dt = period_dates(settings)
+    def fmt(iso: str) -> str:
+        d = datetime.strptime(iso, "%Y-%m-%d")
+        return f"{d.day} {MONTH_ABBR[d.month - 1]} {d.year}"
+    return f"{fmt(df)} – {fmt(dt)}"
+
+
+def in_period(date_str: str, settings: dict | None) -> bool:
+    d = (date_str or "")[:10]
+    if len(d) < 10:
+        return False
+    df, dt = period_dates(settings)
+    return df <= d <= dt
+
+
+def period_openings(settings: dict | None) -> dict:
+    raw = (settings or {}).get("periodOpenings") or {}
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except Exception:
+            raw = {}
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    for k, v in raw.items():
+        d = str(k).strip()[:10]
+        if len(d) < 10 or not isinstance(v, dict):
+            continue
+        out[d] = {
+            "cash": float(v.get("cash") or 0),
+            "bank": float(v.get("bank") or 0),
+        }
+    return out
+
+
+def opening_is_set(n) -> bool:
+    return float(n or 0) != 0.0
 
 
 def seed_state() -> dict:
     return {
         "settings": {
             "templeName": "",
-            "fyStart": default_fy_start(),
+            "fyStart": default_date_from(),
+            "dateFrom": default_date_from(),
+            "dateTo": default_date_to(),
             "openingCash": 0,
             "openingBank": 0,
+            "periodOpenings": {},
             "nextReceipt": 1,
             "language": "en",
         },
@@ -538,6 +698,12 @@ def normalize_state(raw: dict) -> dict:
     s["settings"]["nextReceipt"] = int(s["settings"].get("nextReceipt") or 1)
     lang = (s["settings"].get("language") or "en").strip().lower()
     s["settings"]["language"] = lang if lang in ("en", "ml") else "en"
+    df, dt = period_dates(st)
+    s["settings"]["dateFrom"] = df
+    s["settings"]["dateTo"] = dt
+    incoming_fy = (st.get("fyStart") or "").strip()[:10]
+    s["settings"]["fyStart"] = incoming_fy if len(incoming_fy) >= 10 else df
+    s["settings"]["periodOpenings"] = period_openings(st)
     s["settings"]["templeName"] = person_stored(s["settings"].get("templeName") or "")
     if raw.get("poojas") is not None:
         s["poojas"] = raw["poojas"]
@@ -664,7 +830,7 @@ def merge_master_names(incoming: list, previous: dict) -> None:
 
 def keep_live_excel_from_overwriting_ui(parsed: dict, previous: dict | None) -> dict:
     """Live operating.xlsx rewrite must not change language or combo ids.
-    Explicit import / open-another / restore still replace from the file."""
+    Explicit import / Open still replace from the file."""
     if not previous:
         return parsed
     parsed.setdefault("settings", {})
@@ -837,22 +1003,22 @@ def months_in_data(state: dict) -> list[str]:
     for e in state["expenses"]:
         if e.get("date"):
             keys.add(e["date"][:7])
-    fy = (state["settings"].get("fyStart") or "2026-04-01")[:7]
+    fy = (state["settings"].get("fyStart") or default_date_from())[:7]
     keys.add(fy)
     keys.add(datetime.now().strftime("%Y-%m"))
     return sorted(k for k in keys if len(k) == 7)
 
 
 def years_in_data(state: dict) -> list[str]:
-    fy_start = state["settings"].get("fyStart") or "2026-04-01"
-    ys = {fy_of(fy_start, fy_start)}
+    fy_start = state["settings"].get("fyStart") or default_date_from()
+    years = {fy_of(fy_start, fy_start)}
     for o in state["orders"]:
-        if o.get("date"):
-            ys.add(fy_of(o["date"], fy_start))
+        if o.get("date") and len(o["date"]) >= 7:
+            years.add(fy_of(o["date"], fy_start))
     for e in state["expenses"]:
-        if e.get("date"):
-            ys.add(fy_of(e["date"], fy_start))
-    return sorted(ys)
+        if e.get("date") and len(e["date"]) >= 7:
+            years.add(fy_of(e["date"], fy_start))
+    return sorted(years)
 
 
 def month_flow(state: dict, ym: str) -> tuple[float, float, float, float, float, float]:
@@ -880,7 +1046,7 @@ def month_flow(state: dict, ym: str) -> tuple[float, float, float, float, float,
 
 
 def opening_for_month(state: dict, ym: str) -> tuple[float, float]:
-    fy = (state["settings"].get("fyStart") or "2026-04-01")[:7]
+    fy = (state["settings"].get("fyStart") or default_date_from())[:7]
     cash = float(state["settings"].get("openingCash") or 0)
     bank = float(state["settings"].get("openingBank") or 0)
     if ym <= fy:
@@ -892,6 +1058,133 @@ def opening_for_month(state: dict, ym: str) -> tuple[float, float]:
         bank += bi - bo
         cur = add_month(cur)
     return cash, bank
+
+
+def books_start(settings: dict | None) -> str:
+    st = settings or {}
+    fy = (st.get("fyStart") or "").strip()[:10]
+    if len(fy) >= 10:
+        return fy
+    return period_dates(st)[0]
+
+
+def apply_flow(state: dict, cash: float, bank: float, d_from: str, d_to: str) -> tuple[float, float]:
+    if not d_from or not d_to or d_from >= d_to:
+        return cash, bank
+    for o in state["orders"]:
+        d = (o.get("date") or "")[:10]
+        if len(d) < 10 or d < d_from or d >= d_to:
+            continue
+        amt = float(o.get("amount") or 0)
+        if is_bank_mode(o.get("paymentMode")):
+            bank += amt
+        else:
+            cash += amt
+    for e in state["expenses"]:
+        d = (e.get("date") or "")[:10]
+        if len(d) < 10 or d < d_from or d >= d_to:
+            continue
+        amt = float(e.get("amount") or 0)
+        if is_bank_mode(e.get("paymentMode")):
+            bank -= amt
+        else:
+            cash -= amt
+    return cash, bank
+
+
+def opening_at(state: dict, as_of: str) -> tuple[float, float]:
+    cash = float(state["settings"].get("openingCash") or 0)
+    bank = float(state["settings"].get("openingBank") or 0)
+    start = books_start(state["settings"])
+    as_of = (as_of or "")[:10]
+    if len(as_of) < 10:
+        return cash, bank
+    po = period_openings(state["settings"])
+    keys = sorted(d for d in po if d >= start and d <= as_of)
+    cursor = start
+    for k in keys:
+        cash, bank = apply_flow(state, cash, bank, cursor, k)
+        ov = po[k]
+        if opening_is_set(ov.get("cash")):
+            cash = float(ov["cash"])
+        if opening_is_set(ov.get("bank")):
+            bank = float(ov["bank"])
+        cursor = k
+    return apply_flow(state, cash, bank, cursor, as_of)
+
+
+def month_flow_in_period(state: dict, ym: str) -> tuple[float, float, float, float, float, float]:
+    cash_in = cash_out = bank_in = bank_out = 0.0
+    income = expense = 0.0
+    st = state["settings"]
+    for o in state["orders"]:
+        d = (o.get("date") or "")[:10]
+        if len(d) < 10 or d[:7] != ym or not in_period(d, st):
+            continue
+        amt = float(o.get("amount") or 0)
+        income += amt
+        if is_bank_mode(o.get("paymentMode")):
+            bank_in += amt
+        else:
+            cash_in += amt
+    for e in state["expenses"]:
+        d = (e.get("date") or "")[:10]
+        if len(d) < 10 or d[:7] != ym or not in_period(d, st):
+            continue
+        amt = float(e.get("amount") or 0)
+        expense += amt
+        if is_bank_mode(e.get("paymentMode")):
+            bank_out += amt
+        else:
+            cash_out += amt
+    return cash_in, cash_out, bank_in, bank_out, income, expense
+
+
+def months_in_period(state: dict) -> list[str]:
+    df, dt = period_dates(state["settings"])
+    keys = set()
+    for o in state["orders"]:
+        d = (o.get("date") or "")[:10]
+        if in_period(d, state["settings"]):
+            keys.add(d[:7])
+    for e in state["expenses"]:
+        d = (e.get("date") or "")[:10]
+        if in_period(d, state["settings"]):
+            keys.add(d[:7])
+    keys.add(df[:7])
+    return sorted(k for k in keys if len(k) == 7 and df[:7] <= k <= dt[:7])
+
+
+def period_boxes(state: dict) -> dict:
+    df, _dt = period_dates(state["settings"])
+    c, b = opening_at(state, df)
+    cash_in = cash_out = bank_in = bank_out = income = expense = 0.0
+    st = state["settings"]
+    for o in state["orders"]:
+        if not in_period(o.get("date"), st):
+            continue
+        amt = float(o.get("amount") or 0)
+        income += amt
+        if is_bank_mode(o.get("paymentMode")):
+            bank_in += amt
+        else:
+            cash_in += amt
+    for e in state["expenses"]:
+        if not in_period(e.get("date"), st):
+            continue
+        amt = float(e.get("amount") or 0)
+        expense += amt
+        if is_bank_mode(e.get("paymentMode")):
+            bank_out += amt
+        else:
+            cash_out += amt
+    return {
+        "openingCash": c, "openingBank": b, "openingTotal": c + b,
+        "income": income, "expense": expense,
+        "closingCash": c + cash_in - cash_out,
+        "closingBank": b + bank_in - bank_out,
+        "closingTotal": c + cash_in - cash_out + b + bank_in - bank_out,
+    }
 
 
 def opening_for_fy(state: dict, fy_label: str) -> tuple[float, float]:
@@ -1145,6 +1438,8 @@ def write_kv_sheet(ws, mapping: dict, note: str = ""):
     r = start + 1
     for k, v in mapping.items():
         ws.cell(r, 1, k)
+        if isinstance(v, (dict, list)):
+            v = json.dumps(v, ensure_ascii=False)
         ws.cell(r, 2, v)
         r += 1
     autosize(ws)
@@ -1536,6 +1831,14 @@ def parse_workbook(path: Path) -> dict:
             if k in state["settings"]:
                 if k in ("openingCash", "openingBank"):
                     state["settings"][k] = as_float(v)
+                elif k == "periodOpenings":
+                    if isinstance(v, dict):
+                        state["settings"][k] = v
+                    else:
+                        try:
+                            state["settings"][k] = json.loads(as_str(v) or "{}")
+                        except Exception:
+                            state["settings"][k] = {}
                 elif k == "nextReceipt":
                     state["settings"][k] = int(as_float(v) or 1)
                 elif k == "templeName":
@@ -1660,7 +1963,7 @@ def public_meta():
     return {
         "excelError": _excel_error,
         "lastSaved": STATE.get("updatedAt") if STATE else "",
-        "hasSource": source_path().exists(),
+        "version": APP_VERSION,
         "nakshathras": NAKSHATHRAS,
         "paymentModes": PAYMENT_MODES,
         "frequencies": FREQUENCIES,
@@ -1668,39 +1971,47 @@ def public_meta():
 
 
 def pivot_payload(state: dict) -> dict:
-    fy_start = state["settings"].get("fyStart") or "2026-04-01"
-    months = months_in_data(state)
-    fys = years_in_data(state)
+    df, _dt = period_dates(state["settings"])
+    months = months_in_period(state)
     openings = {}
     for ym in months:
-        c, b = opening_for_month(state, ym)
-        ci, co, bi, bo, income, expense = month_flow(state, ym)
+        as_of = df if ym == df[:7] else f"{ym}-01"
+        if as_of < df:
+            as_of = df
+        c, b = opening_at(state, as_of)
+        ci, co, bi, bo, income, expense = month_flow_in_period(state, ym)
         openings[ym] = {
             "openingCash": c, "openingBank": b, "openingTotal": c + b,
             "income": income, "expense": expense,
             "closingCash": c + ci - co, "closingBank": b + bi - bo,
             "closingTotal": c + ci - co + b + bi - bo,
         }
-    year_open = {}
-    for fy in fys:
-        c, b = opening_for_fy(state, fy)
-        income = expense = 0
-        ci = co = bi = bo = 0
-        for ym in fy_months(fy, fy_start):
-            a, d, e, f_, inc, exp = month_flow(state, ym)
-            ci += a
-            co += d
-            bi += e
-            bo += f_
-            income += inc
-            expense += exp
-        year_open[fy] = {
-            "openingCash": c, "openingBank": b, "openingTotal": c + b,
-            "income": income, "expense": expense,
-            "closingCash": c + ci - co, "closingBank": b + bi - bo,
-            "closingTotal": c + ci - co + b + bi - bo,
-        }
-    return {"months": months, "years": fys, "monthBoxes": openings, "yearBoxes": year_open}
+    label = format_period_label(state["settings"])
+    c0, b0 = opening_at(state, df)
+    return {
+        "months": months,
+        "years": [label],
+        "monthBoxes": openings,
+        "yearBoxes": {label: period_boxes(state)},
+        "openingCash": c0,
+        "openingBank": b0,
+        "periodFrom": df,
+        "periodTo": _dt,
+    }
+
+
+def state_for_export(state: dict) -> dict:
+    out = deepcopy(state)
+    df, dt = period_dates(out["settings"])
+    oc, ob = opening_at(state, df)
+    out["settings"]["openingCash"] = oc
+    out["settings"]["openingBank"] = ob
+    out["settings"]["fyStart"] = df
+    out["settings"]["dateFrom"] = df
+    out["settings"]["dateTo"] = dt
+    out["orders"] = [o for o in state["orders"] if in_period(o.get("date"), state["settings"])]
+    out["expenses"] = [e for e in state["expenses"] if in_period(e.get("date"), state["settings"])]
+    return out
 
 
 # --- HTTP ------------------------------------------------------------------
@@ -1738,6 +2049,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.end_headers()
 
+    def _need_license(self) -> bool:
+        if license_is_valid():
+            return False
+        self._json({"error": "Activation required."}, 403)
+        return True
+
     def do_GET(self):
         parsed = urlparse(self.path)
         path = unquote(parsed.path)
@@ -1751,11 +2068,16 @@ class Handler(BaseHTTPRequestHandler):
             with _state_lock:
                 ready = STATE is not None
                 return self._json({
+                    "activated": license_is_valid(),
+                    "deviceId": device_id(),
+                    "version": APP_VERSION,
                     "setup": not ready,
-                    "state": STATE if ready else None,
-                    "meta": public_meta() if ready else public_meta(),
-                    "pivots": pivot_payload(STATE) if ready else None,
+                    "state": STATE if ready and license_is_valid() else None,
+                    "meta": public_meta() if ready and license_is_valid() else public_meta(),
+                    "pivots": pivot_payload(STATE) if ready and license_is_valid() else None,
                 })
+        if self._need_license():
+            return
         if path == "/api/state":
             if STATE is None:
                 return self._json({"error": "not set up"}, 400)
@@ -1776,7 +2098,7 @@ class Handler(BaseHTTPRequestHandler):
         if STATE is None:
             return self._json({"error": "not set up"}, 400)
         with _state_lock:
-            state = deepcopy(STATE)
+            state = state_for_export(STATE)
         wb = build_workbook(state, for_export=True)
         raw = save_xlsx_bytes(wb, lang_of(state))
         name = f"Temple_Export_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
@@ -1787,6 +2109,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         global STATE
+        if self._need_license():
+            return
         parsed = urlparse(self.path)
         if parsed.path != "/api/state":
             return self.send_error(404)
@@ -1807,6 +2131,15 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         global STATE
         path = urlparse(self.path).path
+        if path == "/api/activate":
+            body = self._read_json()
+            key = (body.get("key") or "").strip()
+            if not activation_ok(key):
+                return self._json({"error": "That key does not match this device."}, 400)
+            save_license(key)
+            return self._json({"ok": True, "activated": True, "deviceId": device_id()})
+        if path != "/api/quit" and self._need_license():
+            return
         if path == "/api/create":
             if STATE is not None:
                 return self._json({"error": "Already set up. Use Open another Excel or confirm replace."}, 400)
@@ -1833,7 +2166,6 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:
                 tmp.unlink(missing_ok=True)
                 return self._json({"error": str(exc)}, 400)
-            source_path().write_bytes(data)
             tmp.unlink(missing_ok=True)
             err = validate_orders(parsed)
             if err:
@@ -1852,19 +2184,6 @@ class Handler(BaseHTTPRequestHandler):
             dest = data_dir() / "backups" / name
             dest.write_bytes(operating_path().read_bytes())
             return self._json({"ok": True, "file": name})
-        if path == "/api/restore-source":
-            if not source_path().exists():
-                return self._json({"error": "No source Excel. Import one first."}, 400)
-            try:
-                parsed = parse_workbook(source_path())
-            except Exception as exc:
-                return self._json({"error": str(exc)}, 400)
-            assign_receipts(parsed)
-            with _state_lock:
-                STATE = parsed
-                write_json_unlocked()
-            write_operating_excel()
-            return self._json({"ok": True, "state": STATE, "meta": public_meta(), "pivots": pivot_payload(STATE)})
         if path == "/api/save-excel":
             write_operating_excel()
             return self._json({"ok": not _excel_error, "meta": public_meta(), "error": _excel_error})
@@ -1972,8 +2291,25 @@ def main():
         _shutdown()
 
 
+def handle_cli() -> bool:
+    args = sys.argv[1:]
+    if not args:
+        return False
+    if args[0] in ("--make-key", "--license-key"):
+        configure_stdio()
+        raw = args[1] if len(args) > 1 else device_id()
+        dev = normalize_device_id(raw)
+        print("Device ID:", dev)
+        print("Version:", APP_VERSION)
+        print("Activation key:", mint_activation_key(dev), flush=True)
+        return True
+    return False
+
+
 if __name__ == "__main__":
     configure_stdio()
+    if handle_cli():
+        sys.exit(0)
     try:
         main()
     except Exception:

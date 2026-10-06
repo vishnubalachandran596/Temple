@@ -7,7 +7,7 @@ Double-click `TempleAccounts.exe` (Windows). It starts a local server and opens 
 ## First run
 
 - **Create new Excel** — empty pooja and expense lists. Add your own items.
-- **Use existing Excel** — pick a Temple Accounts `.xlsx`. It is stored as `data/source.xlsx` (never overwritten) and `data/operating.xlsx` (live working copy).
+- **Use existing Excel** — pick a Temple Accounts `.xlsx`. It becomes the live workbook (`data/operating.xlsx`).
 
 Live data lives in `data/` next to the exe (`state.json` + Excel). That folder is not committed to git.
 
@@ -19,7 +19,7 @@ Live data lives in `data/` next to the exe (`state.json` + Excel). That folder i
 4. **Expenses** — date, item, amount, person, remarks, payment mode
 5. **Pivots** — monthly (filter month / pooja / expense) and yearly (filter year / pooja / expense), with opening balance from the previous period
 
-**Export** builds a new Excel from the current JSON (does not overwrite source or operating). **Quit** stops the background process.
+**Export** builds a new Excel from the current JSON (does not overwrite the live workbook). **Quit** stops the background process.
 
 ## Develop on this Mac
 
@@ -42,7 +42,9 @@ GitHub can only attach a file, so the download is `TempleAccounts.app` inside a 
 
 A signature Gatekeeper fully trusts needs a paid [Apple Developer](https://developer.apple.com) account (~$99/year) plus notarization. This Mac build is **ad-hoc signed** only.
 
-Each push to `main` rebuilds both files.
+Each push to `main` rebuilds **latest** (`TempleAccounts.exe` / `TempleAccounts.app.zip`).
+
+Tag `release/1.0.0` (must match `VERSION`) runs a separate workflow and publishes versioned files (`TempleAccounts-1.0.0.exe` / `TempleAccounts-1.0.0.app.zip`). Activation keys are bound to that version.
 
 Local Windows (Git Bash): `./build.sh`  
 Local Mac: `./build-mac.sh` (writes `dist/TempleAccounts.app`)

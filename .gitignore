@@ -224,6 +224,8 @@ __marimo__/
 data/
 data/**
 **/state.json
+**/license.json
+licensing/
 **/operating.xlsx
 **/source.xlsx
 **/_upload.xlsx

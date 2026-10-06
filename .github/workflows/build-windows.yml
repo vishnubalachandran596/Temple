@@ -21,7 +21,7 @@ jobs:
         run: |
           python -m venv .venv
           .\.venv\Scripts\pip install -r requirements.txt
-          .\.venv\Scripts\pyinstaller --noconfirm --clean --onefile --noconsole --name TempleAccounts --hidden-import openpyxl.cell._writer --add-data "web;web" app.py
+          .\.venv\Scripts\pyinstaller --noconfirm --clean --onefile --noconsole --name TempleAccounts --hidden-import openpyxl.cell._writer --add-data "web;web" --add-data "VERSION;." app.py
           if (-not (Test-Path dist\TempleAccounts.exe)) { throw "exe was not built" }
       - uses: actions/upload-artifact@v4
         with:

@@ -20,14 +20,16 @@ if [ -f .venv/Scripts/activate ]; then
   # Git Bash on Windows
   source .venv/Scripts/activate
   ADD_DATA="web;web"
+  VER_DATA="VERSION;."
 else
   source .venv/bin/activate
   ADD_DATA="web:web"
+  VER_DATA="VERSION:."
 fi
 
 pip install -r requirements.txt
 pyinstaller --noconfirm --clean --onefile --noconsole --name TempleAccounts \
   --hidden-import openpyxl.cell._writer \
-  --add-data "$ADD_DATA" app.py
+  --add-data "$ADD_DATA" --add-data "$VER_DATA" app.py
 echo "Built dist/TempleAccounts.exe"
 echo "Copy the exe to a folder and double-click it. data/ is created beside the exe."

@@ -8,6 +8,7 @@
     if (ev.data === "busy") {
       blocked = true;
       $("lock-screen").classList.remove("hidden");
+      $("activate-screen").classList.add("hidden");
       $("setup-screen").classList.add("hidden");
       $("app").classList.add("hidden");
     }
@@ -68,19 +69,25 @@
       alreadyOpenBody: "Temple Accounts is already open in another tab. Close that tab to use this one.",
       templeName: "Temple Accounts",
       accountsFy: "Accounts 2026–27",
+      activateTitle: "Activate",
+      activateBody: "Send this device ID. Encode it with your unlock key and this app version, then Base64. That key works only on this computer and this version.",
+      deviceId: "Device ID",
+      activationKey: "Activation key",
+      unlock: "Unlock",
+      activateBad: "That key does not match this device.",
       noExcelYet: "No Excel file yet. Create a new one, or use an existing Temple Accounts workbook.",
       createExcel: "Create new Excel",
       useExisting: "Use existing Excel",
       language: "Language",
-      templeNameLabel: "Temple name",
       openingCash: "Opening cash",
       openingBank: "Opening bank",
-      fyStart: "FY start",
+      dateFrom: "From",
+      dateTo: "To",
+      editTitle: "Double-click to edit",
       save: "Save",
       export: "Export",
       backup: "Backup",
-      openAnother: "Open another Excel",
-      restoreSource: "Restore from source",
+      openAnother: "Open",
       quit: "Quit",
       tabPoojas: "Poojas",
       tabItems: "Expense items",
@@ -126,15 +133,13 @@
       closing: "Closing",
       cash: "Cash",
       bank: "Bank",
-      fyLine: "FY {fy}",
+      fyLine: "{range}",
       poojaHasOrders: "This pooja has orders. Remove those first.",
       itemHasExpenses: "This item has expenses. Remove those first.",
       excelSaved: "Excel saved.",
       exported: "Exported from current data.",
       backupSaved: "Backup saved: {file}",
-      restored: "Restored from source Excel.",
-      restoreConfirm: "Replace operating data with the original imported Excel?",
-      openConfirm: "Replace current data with this Excel? A source copy will be kept.",
+      openConfirm: "Replace current data with this Excel?",
       loadedExcel: "Loaded Excel.",
       loadedFromExcel: "Loaded changes from Excel.",
       quitMsg: "Temple Accounts has stopped. You can close this tab.",
@@ -150,18 +155,24 @@
       alreadyOpenBody: "അക്കൗണ്ട് മറ്റൊരു ടാബിൽ തുറന്നിരിക്കുന്നു. അത് അടച്ചശേഷം ഇവിടെ തുടരുക.",
       templeName: "Temple Accounts",
       accountsFy: "കണക്ക് 2026–27",
+      activateTitle: "Activate",
+      activateBody: "Send this device ID. Encode it with your unlock key and this app version, then Base64. That key works only on this computer and this version.",
+      deviceId: "Device ID",
+      activationKey: "Activation key",
+      unlock: "Unlock",
+      activateBad: "That key does not match this device.",
       noExcelYet: "എക്‌സൽ ഫയൽ ഇല്ല. പുതിയത് തുടങ്ങുക, അല്ലെങ്കിൽ നിലവിലുള്ള പുസ്തകം തുറക്കുക.",
       createExcel: "പുതിയ എക്‌സൽ",
       useExisting: "നിലവിലുള്ള എക്‌സൽ",
       language: "ഭാഷ",
       openingCash: "തുടക്കത്തിലെ പണം",
       openingBank: "തുടക്കത്തിലെ ബാങ്ക്",
-      fyStart: "സാമ്പത്തിക വർഷാരംഭം",
+      dateFrom: "മുതൽ",
+      dateTo: "വരെ",
       save: "സൂക്ഷിക്കുക",
       export: "പുറത്തെടുക്കുക",
       backup: "പകർപ്പ്",
       openAnother: "മറ്റൊരു എക്‌സൽ",
-      restoreSource: "ആദ്യ ഫയലിലേക്ക് മടങ്ങുക",
       quit: "അടയ്ക്കുക",
       tabPoojas: "പൂജകൾ",
       tabItems: "ചെലവിനങ്ങൾ",
@@ -213,9 +224,7 @@
       excelSaved: "എക്‌സൽ സൂക്ഷിച്ചു.",
       exported: "നിലവിലെ കണക്ക് പുറത്തെടുത്തു.",
       backupSaved: "പകർപ്പ് സൂക്ഷിച്ചു: {file}",
-      restored: "ആദ്യ ഫയലിൽ നിന്ന് തിരിച്ചെടുത്തു.",
-      restoreConfirm: "ആദ്യം ഇറക്കിയ എക്‌സൽ കൊണ്ട് ഇപ്പോഴത്തെ കണക്ക് മാറ്റട്ടെ?",
-      openConfirm: "ഈ എക്‌സൽ കൊണ്ട് ഇപ്പോഴത്തെ കണക്ക് മാറ്റട്ടെ? ആദ്യ പകർപ്പ് സൂക്ഷിക്കും.",
+      openConfirm: "ഈ എക്‌സൽ കൊണ്ട് ഇപ്പോഴത്തെ കണക്ക് മാറ്റട്ടെ?",
       loadedExcel: "എക്‌സൽ തുറന്നു.",
       loadedFromExcel: "എക്‌സലിലെ മാറ്റങ്ങൾ എടുത്തു.",
       quitMsg: "അക്കൗണ്ട് നിർത്തി. ഈ ടാബ് അടയ്ക്കാം.",
@@ -234,6 +243,14 @@
   }
   function t(key) {
     return I18N.en[key] || key;
+  }
+  function showVersion(ver) {
+    const label = ver ? "v" + ver : "";
+    const a = $("app-version");
+    const b = $("app-ver");
+    if (a) a.textContent = label;
+    if (b) b.textContent = label;
+    document.title = ver ? "Temple Accounts " + ver : "Temple Accounts";
   }
   function vocab(id) {
     if (!id) return "";
@@ -494,13 +511,147 @@
   }
   function paintTemple() {
     if (!state) return;
-    const raw = (state.settings.templeName || "").trim();
     const title = $("temple-title");
-    if (title) title.textContent = raw ? personLabel(raw) : t("templeName");
-    const el = $("set-temple");
-    if (!el || document.activeElement === el) return;
-    el.value = raw ? personLabel(raw) : "";
-    el.placeholder = t("templeName");
+    if (!title || title.isContentEditable) return;
+    const raw = (state.settings.templeName || "").trim();
+    title.textContent = raw ? personLabel(raw) : t("templeName");
+    title.title = t("editTitle");
+    title.setAttribute("data-placeholder", t("templeName"));
+  }
+  function periodFrom() {
+    return ((state && state.settings && state.settings.dateFrom) || "").slice(0, 10);
+  }
+  function periodTo() {
+    return ((state && state.settings && state.settings.dateTo) || "").slice(0, 10);
+  }
+  function booksStart() {
+    return ((state && state.settings && state.settings.fyStart) || periodFrom() || "").slice(0, 10);
+  }
+  function inPeriod(dateStr) {
+    const d = (dateStr || "").slice(0, 10);
+    if (d.length < 10) return false;
+    const df = periodFrom();
+    const dt = periodTo();
+    return (!df || d >= df) && (!dt || d <= dt);
+  }
+  function inView(dateStr) {
+    const d = (dateStr || "").slice(0, 10);
+    if (d.length < 10) return true;
+    return inPeriod(d);
+  }
+  function orderVisible(o) {
+    if (!(o.name || "").trim() || !o.nakshathra || !o.date) return true;
+    return inPeriod(o.date);
+  }
+  function expenseVisible(e) {
+    if (!e.date || ((e.person || e.remarks) && (!e.itemId || !e.person || !e.remarks))) return true;
+    return inPeriod(e.date);
+  }
+  function isBankMode(mode) {
+    return (mode || "") !== "Cash";
+  }
+  function openingIsSet(n) {
+    return Number(n || 0) !== 0;
+  }
+  function periodOpeningMap() {
+    const raw = (state && state.settings && state.settings.periodOpenings) || {};
+    return raw && typeof raw === "object" ? raw : {};
+  }
+  function applyFlow(cash, bank, dFrom, dTo) {
+    if (!dFrom || !dTo || dFrom >= dTo) return { cash, bank };
+    (state.orders || []).forEach((o) => {
+      const d = (o.date || "").slice(0, 10);
+      if (d.length < 10 || d < dFrom || d >= dTo) return;
+      const amt = Number(o.amount || 0);
+      if (isBankMode(o.paymentMode)) bank += amt;
+      else cash += amt;
+    });
+    (state.expenses || []).forEach((e) => {
+      const d = (e.date || "").slice(0, 10);
+      if (d.length < 10 || d < dFrom || d >= dTo) return;
+      const amt = Number(e.amount || 0);
+      if (isBankMode(e.paymentMode)) bank -= amt;
+      else cash -= amt;
+    });
+    return { cash, bank };
+  }
+  function openingAt(asOf) {
+    let cash = Number((state && state.settings && state.settings.openingCash) || 0);
+    let bank = Number((state && state.settings && state.settings.openingBank) || 0);
+    const start = booksStart();
+    const as = (asOf || "").slice(0, 10);
+    if (as.length < 10) return { cash, bank };
+    const po = periodOpeningMap();
+    const keys = Object.keys(po)
+      .map((d) => (d || "").slice(0, 10))
+      .filter((d) => d.length === 10 && d >= start && d <= as)
+      .sort();
+    let cursor = start;
+    keys.forEach((k) => {
+      const flowed = applyFlow(cash, bank, cursor, k);
+      cash = flowed.cash;
+      bank = flowed.bank;
+      const ov = po[k] || {};
+      if (openingIsSet(ov.cash)) cash = Number(ov.cash);
+      if (openingIsSet(ov.bank)) bank = Number(ov.bank);
+      cursor = k;
+    });
+    return applyFlow(cash, bank, cursor, as);
+  }
+  function storedPeriodOpening(df) {
+    const ov = periodOpeningMap()[df] || {};
+    return { cash: Number(ov.cash || 0), bank: Number(ov.bank || 0) };
+  }
+  function cashEditable() {
+    const df = periodFrom();
+    if (openingIsSet(storedPeriodOpening(df).cash)) return false;
+    if (df === booksStart() && openingIsSet(state.settings.openingCash)) return false;
+    return true;
+  }
+  function bankEditable() {
+    const df = periodFrom();
+    if (openingIsSet(storedPeriodOpening(df).bank)) return false;
+    if (df === booksStart() && openingIsSet(state.settings.openingBank)) return false;
+    return true;
+  }
+  function setPeriodOpeningField(field, value) {
+    const df = periodFrom();
+    if (!df) return;
+    if (!state.settings.periodOpenings || typeof state.settings.periodOpenings !== "object") {
+      state.settings.periodOpenings = {};
+    }
+    const cur = state.settings.periodOpenings[df] || { cash: 0, bank: 0 };
+    cur[field] = Number(value || 0);
+    state.settings.periodOpenings[df] = cur;
+    if (df === booksStart()) {
+      if (field === "cash") state.settings.openingCash = cur.cash;
+      if (field === "bank") state.settings.openingBank = cur.bank;
+    }
+  }
+  function defaultViewDate() {
+    const today = new Date().toISOString().slice(0, 10);
+    const df = periodFrom();
+    const dt = periodTo();
+    if (df && today < df) return df;
+    if (dt && today > dt) return dt;
+    return today;
+  }
+  function formatIso(iso) {
+    const names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const parts = (iso || "").split("-");
+    if (parts.length < 3) return iso || "";
+    return `${Number(parts[2])} ${names[Number(parts[1]) - 1]} ${parts[0]}`;
+  }
+  function paintOpening() {
+    if (!state) return;
+    const cashEl = $("set-cash");
+    const bankEl = $("set-bank");
+    if (!cashEl || !bankEl) return;
+    const { cash, bank } = openingAt(periodFrom());
+    cashEl.readOnly = !cashEditable();
+    bankEl.readOnly = !bankEditable();
+    if (document.activeElement !== cashEl) cashEl.value = cash;
+    if (document.activeElement !== bankEl) bankEl.value = bank;
   }
   function applyI18n() {
     document.documentElement.lang = lang();
@@ -509,10 +660,21 @@
       const text = t(key);
       if (text) el.textContent = text;
     });
+    const exp = $("btn-export");
+    if (exp) {
+      exp.title = t("export");
+      exp.setAttribute("aria-label", t("export"));
+    }
+    const quit = $("btn-quit");
+    if (quit) {
+      quit.title = t("quit");
+      quit.setAttribute("aria-label", t("quit"));
+    }
     if (state) {
       paintTemple();
-      const fy = (state.settings.fyStart || "").slice(0, 4);
-      $("fy-line").textContent = fy ? t("fyLine").replace("{fy}", fy + "–" + String(Number(fy) + 1).slice(2)) : "";
+      const df = periodFrom();
+      const dt = periodTo();
+      $("fy-line").textContent = df && dt ? `${formatIso(df)} – ${formatIso(dt)}` : "";
     }
   }
   function mountLang() {
@@ -826,6 +988,9 @@
     const ct = res.headers.get("content-type") || "";
     if (ct.includes("json")) {
       const data = await res.json();
+      if (res.status === 403 && path !== "/api/bootstrap") {
+        showActivateScreen();
+      }
       if (!res.ok) throw new Error(data.error || res.statusText);
       return data;
     }
@@ -876,7 +1041,7 @@
       state.settings.language = next;
     }
     if (meta.excelError) showBanner(meta.excelError, true);
-    $("btn-restore").classList.toggle("hidden", !meta.hasSource);
+    showVersion((data && data.version) || (meta && meta.version) || "");
     if (state) {
       ensureMlNames();
       applyI18n();
@@ -936,6 +1101,9 @@
       dirty = false;
       if (!meta.excelError) showBanner("");
       setSaveChip("saved");
+      paintOpening();
+      renderMonthPivot();
+      renderYearPivot();
       return true;
     } catch (err) {
       showBanner(err.message, true);
@@ -994,7 +1162,11 @@
         const row = livePooja(p.id);
         if (!row) return;
         row.price = Number(price.value || 0);
+        (state.orders || []).forEach((o) => {
+          if (o.poojaId === row.id) o.amount = row.price;
+        });
         scheduleSave();
+        later(() => renderOrders());
       });
       const variable = document.createElement("input");
       variable.type = "checkbox";
@@ -1246,6 +1418,7 @@
     body.innerHTML = "";
     const opts = (state.poojas || []).map(itemOption);
     (state.orders || []).forEach((o) => {
+      if (!orderVisible(o)) return;
       const tr = document.createElement("tr");
       tr.dataset.id = o.id;
       const date = document.createElement("input");
@@ -1260,6 +1433,7 @@
           row.periodEnd = date.value;
         }
         scheduleSave();
+        if (!orderVisible(row)) renderOrders();
       });
       const pooja = poojaById(o.poojaId);
       const poojaCombo = combo(opts, o.poojaId, (id) => {
@@ -1268,8 +1442,7 @@
         const prev = poojaById(row.poojaId);
         row.poojaId = id;
         const p = poojaById(id);
-        if (p && !p.variable) row.amount = p.price;
-        else if (p && p.variable && prev && !prev.variable) row.amount = p.price || row.amount;
+        row.amount = p ? Number(p.price || 0) : 0;
         if (!row.periodStart) {
           row.periodStart = row.date;
           row.periodEnd = row.date;
@@ -1282,7 +1455,7 @@
           if (prevFreq !== nextFreq) renderOrders();
           else {
             amount.value = cur.amount || "";
-            amount.readOnly = !!(p && !p.variable);
+            amount.readOnly = true;
           }
         });
       });
@@ -1290,14 +1463,10 @@
       amount.type = "number";
       amount.min = "0";
       amount.step = "0.01";
+      if (pooja) o.amount = Number(pooja.price || 0);
       amount.value = o.amount || "";
-      amount.readOnly = !!(pooja && !pooja.variable);
-      amount.addEventListener("change", () => {
-        const row = liveOrder(o.id);
-        if (!row) return;
-        row.amount = Number(amount.value || 0);
-        scheduleSave();
-      });
+      amount.readOnly = true;
+      amount.title = displayName(pooja) || "";
       const name = document.createElement("input");
       name.value = personLabel(o.name || "");
       name.addEventListener("input", () => {
@@ -1367,6 +1536,7 @@
     body.innerHTML = "";
     const opts = (state.expenseItems || []).map(itemOption);
     (state.expenses || []).forEach((e) => {
+      if (!expenseVisible(e)) return;
       const tr = document.createElement("tr");
       const date = document.createElement("input");
       date.type = "date";
@@ -1376,6 +1546,7 @@
         if (!row) return;
         row.date = date.value;
         scheduleSave();
+        if (!expenseVisible(row)) renderExpenses();
       });
       const it = itemById(e.itemId);
       const comboEl = combo(opts, e.itemId, (id) => {
@@ -1467,10 +1638,11 @@
   }
 
   function renderPivots() {
-    if (!state || !pivots) return;
+    if (!state) return;
     hideCombo();
-    const months = (pivots.months || []).map((m) => ({ id: m, name: monthLabel(m) }));
-    const years = (pivots.years || []).map((y) => ({ id: y, name: y }));
+    const months = viewMonths().map((m) => ({ id: m, name: monthLabel(m) }));
+    const periodLabel = $("fy-line").textContent || `${formatIso(periodFrom())} – ${formatIso(periodTo())}`;
+    const years = periodLabel ? [{ id: periodLabel, name: periodLabel }] : [];
     const poojas = (state.poojas || []).map(itemOption);
     const items = (state.expenseItems || []).map(itemOption);
     if (!filters.month && months.length) filters.month = months[months.length - 1].id;
@@ -1487,18 +1659,104 @@
     renderYearPivot();
   }
 
+  function viewMonths() {
+    const keys = new Set();
+    const df = periodFrom();
+    const dt = periodTo();
+    (state.orders || []).forEach((o) => {
+      if (inPeriod(o.date)) keys.add(o.date.slice(0, 7));
+    });
+    (state.expenses || []).forEach((e) => {
+      if (inPeriod(e.date)) keys.add(e.date.slice(0, 7));
+    });
+    if (df) keys.add(df.slice(0, 7));
+    return [...keys]
+      .filter((k) => k.length === 7 && (!df || k >= df.slice(0, 7)) && (!dt || k <= dt.slice(0, 7)))
+      .sort();
+  }
+
+  function monthFlowInPeriod(ym) {
+    let cashIn = 0;
+    let cashOut = 0;
+    let bankIn = 0;
+    let bankOut = 0;
+    let income = 0;
+    let expense = 0;
+    (state.orders || []).forEach((o) => {
+      const d = (o.date || "").slice(0, 10);
+      if (d.slice(0, 7) !== ym || !inPeriod(d)) return;
+      const amt = Number(o.amount || 0);
+      income += amt;
+      if (isBankMode(o.paymentMode)) bankIn += amt;
+      else cashIn += amt;
+    });
+    (state.expenses || []).forEach((e) => {
+      const d = (e.date || "").slice(0, 10);
+      if (d.slice(0, 7) !== ym || !inPeriod(d)) return;
+      const amt = Number(e.amount || 0);
+      expense += amt;
+      if (isBankMode(e.paymentMode)) bankOut += amt;
+      else cashOut += amt;
+    });
+    return { cashIn, cashOut, bankIn, bankOut, income, expense };
+  }
+
+  function localMonthBox(ym) {
+    const df = periodFrom();
+    let asOf = df && ym === df.slice(0, 7) ? df : `${ym}-01`;
+    if (df && asOf < df) asOf = df;
+    const { cash, bank } = openingAt(asOf);
+    const f = monthFlowInPeriod(ym);
+    return {
+      openingCash: cash,
+      openingBank: bank,
+      openingTotal: cash + bank,
+      income: f.income,
+      expense: f.expense,
+      closingCash: cash + f.cashIn - f.cashOut,
+      closingBank: bank + f.bankIn - f.bankOut,
+      closingTotal: cash + f.cashIn - f.cashOut + bank + f.bankIn - f.bankOut,
+    };
+  }
+
+  function localPeriodBox() {
+    const { cash, bank } = openingAt(periodFrom());
+    let cashIn = 0;
+    let cashOut = 0;
+    let bankIn = 0;
+    let bankOut = 0;
+    let income = 0;
+    let expense = 0;
+    (state.orders || []).forEach((o) => {
+      if (!inPeriod(o.date)) return;
+      const amt = Number(o.amount || 0);
+      income += amt;
+      if (isBankMode(o.paymentMode)) bankIn += amt;
+      else cashIn += amt;
+    });
+    (state.expenses || []).forEach((e) => {
+      if (!inPeriod(e.date)) return;
+      const amt = Number(e.amount || 0);
+      expense += amt;
+      if (isBankMode(e.paymentMode)) bankOut += amt;
+      else cashOut += amt;
+    });
+    return {
+      openingCash: cash,
+      openingBank: bank,
+      openingTotal: cash + bank,
+      income,
+      expense,
+      closingCash: cash + cashIn - cashOut,
+      closingBank: bank + bankIn - bankOut,
+      closingTotal: cash + cashIn - cashOut + bank + bankIn - bankOut,
+    };
+  }
+
   function monthLabel(ym) {
     const names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     const [y, m] = ym.split("-");
     return `${names[Number(m) - 1]}-${String(y).slice(2)}`;
-  }
-
-  function fyOf(dateStr) {
-    const start = (state.settings.fyStart || "2026-04-01").slice(5, 7);
-    const y = Number(dateStr.slice(0, 4));
-    const m = Number(dateStr.slice(5, 7));
-    const sy = m >= Number(start) ? y : y - 1;
-    return `${sy}-${String(sy + 1).slice(2)}`;
   }
 
   function money(n) {
@@ -1524,14 +1782,15 @@
   }
 
   function renderMonthPivot() {
+    if (!state) return;
     const ym = filters.month;
     const pid = filters.pooja;
     const eid = filters.expense;
-    const box = (pivots.monthBoxes || {})[ym];
-    if (!box) {
+    if (!ym) {
       $("month-boxes").innerHTML = "";
       return;
     }
+    const box = localMonthBox(ym);
     const incRows = [];
     let incTotal = 0;
     (state.poojas || []).forEach((p) => {
@@ -1539,7 +1798,7 @@
       let amt = 0;
       let cnt = 0;
       (state.orders || []).forEach((o) => {
-        if (o.poojaId === p.id && (o.date || "").slice(0, 7) === ym) {
+        if (o.poojaId === p.id && (o.date || "").slice(0, 7) === ym && inPeriod(o.date)) {
           amt += Number(o.amount || 0);
           cnt += 1;
         }
@@ -1556,7 +1815,7 @@
       let amt = 0;
       let cnt = 0;
       (state.expenses || []).forEach((e) => {
-        if (e.itemId === it.id && (e.date || "").slice(0, 7) === ym) {
+        if (e.itemId === it.id && (e.date || "").slice(0, 7) === ym && inPeriod(e.date)) {
           amt += Number(e.amount || 0);
           cnt += 1;
         }
@@ -1572,14 +1831,10 @@
   }
 
   function renderYearPivot() {
-    const fy = filters.year;
+    if (!state) return;
     const pid = filters.yearPooja;
     const eid = filters.yearExpense;
-    const box = (pivots.yearBoxes || {})[fy];
-    if (!box) {
-      $("year-boxes").innerHTML = "";
-      return;
-    }
+    const box = localPeriodBox();
     const incRows = [];
     let incTotal = 0;
     (state.poojas || []).forEach((p) => {
@@ -1587,7 +1842,7 @@
       let amt = 0;
       let cnt = 0;
       (state.orders || []).forEach((o) => {
-        if (o.poojaId === p.id && o.date && fyOf(o.date) === fy) {
+        if (o.poojaId === p.id && inPeriod(o.date)) {
           amt += Number(o.amount || 0);
           cnt += 1;
         }
@@ -1604,7 +1859,7 @@
       let amt = 0;
       let cnt = 0;
       (state.expenses || []).forEach((e) => {
-        if (e.itemId === it.id && e.date && fyOf(e.date) === fy) {
+        if (e.itemId === it.id && inPeriod(e.date)) {
           amt += Number(e.amount || 0);
           cnt += 1;
         }
@@ -1623,9 +1878,9 @@
     if (!state) return;
     ensureMlNames();
     applyI18n();
-    $("set-cash").value = state.settings.openingCash;
-    $("set-bank").value = state.settings.openingBank;
-    $("set-fy").value = state.settings.fyStart || "";
+    $("set-from").value = state.settings.dateFrom || "";
+    $("set-to").value = state.settings.dateTo || "";
+    paintOpening();
     renderPoojas();
     renderItems();
     renderOrders();
@@ -1676,14 +1931,14 @@
     renderItems();
   });
   $("add-order").addEventListener("click", () => {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = defaultViewDate();
     state.orders.push({
       id: uid(),
       date: today,
       poojaId: (state.poojas[0] && state.poojas[0].id) || "",
       periodStart: today,
       periodEnd: today,
-      amount: state.poojas[0] && !state.poojas[0].variable ? state.poojas[0].price : 0,
+      amount: state.poojas[0] ? Number(state.poojas[0].price || 0) : 0,
       name: "",
       nakshathra: "",
       paymentMode: "Cash",
@@ -1694,7 +1949,7 @@
     renderOrders();
   });
   $("add-expense").addEventListener("click", () => {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = defaultViewDate();
     const it = state.expenseItems[0];
     state.expenses.push({
       id: uid(),
@@ -1709,27 +1964,82 @@
     renderExpenses();
   });
 
-  ["set-cash", "set-bank", "set-fy"].forEach((id) => {
+  $("set-cash").addEventListener("change", () => {
+    if (!cashEditable()) {
+      paintOpening();
+      return;
+    }
+    setPeriodOpeningField("cash", $("set-cash").value);
+    scheduleSave();
+    paintOpening();
+    renderPivots();
+  });
+  $("set-bank").addEventListener("change", () => {
+    if (!bankEditable()) {
+      paintOpening();
+      return;
+    }
+    setPeriodOpeningField("bank", $("set-bank").value);
+    scheduleSave();
+    paintOpening();
+    renderPivots();
+  });
+  ["set-from", "set-to"].forEach((id) => {
     $(id).addEventListener("change", () => {
-      state.settings.openingCash = Number($("set-cash").value || 0);
-      state.settings.openingBank = Number($("set-bank").value || 0);
-      state.settings.fyStart = $("set-fy").value;
+      state.settings.dateFrom = $("set-from").value;
+      state.settings.dateTo = $("set-to").value;
+      if (state.settings.dateFrom && state.settings.dateTo && state.settings.dateTo < state.settings.dateFrom) {
+        state.settings.dateTo = state.settings.dateFrom;
+        $("set-to").value = state.settings.dateFrom;
+      }
+      applyI18n();
+      paintOpening();
+      renderOrders();
+      renderExpenses();
+      renderPivots();
       scheduleSave();
     });
   });
-  $("set-temple").addEventListener("input", () => {
-    if (!state) return;
-    commitPerson(state.settings, "templeName", $("set-temple").value);
-    const raw = (state.settings.templeName || "").trim();
-    $("temple-title").textContent = raw ? personLabel(raw) : t("templeName");
-    scheduleSave();
-  });
-  $("set-temple").addEventListener("change", () => {
-    if (!state) return;
-    commitPerson(state.settings, "templeName", $("set-temple").value);
-    paintTemple();
-    scheduleSave();
-  });
+
+  (function bindTempleTitle() {
+    const title = $("temple-title");
+    if (!title) return;
+    function finishEdit() {
+      if (!state || !title.isContentEditable) return;
+      title.contentEditable = "false";
+      title.classList.remove("editing");
+      commitPerson(state.settings, "templeName", (title.textContent || "").trim());
+      paintTemple();
+      scheduleSave();
+    }
+    title.addEventListener("dblclick", (ev) => {
+      if (!state) return;
+      ev.preventDefault();
+      const raw = (state.settings.templeName || "").trim();
+      title.contentEditable = "true";
+      title.classList.add("editing");
+      title.textContent = raw ? personLabel(raw) : "";
+      title.focus();
+      const range = document.createRange();
+      range.selectNodeContents(title);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+    });
+    title.addEventListener("keydown", (ev) => {
+      if (!title.isContentEditable) return;
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        title.blur();
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        title.contentEditable = "false";
+        title.classList.remove("editing");
+        paintTemple();
+      }
+    });
+    title.addEventListener("blur", finishEdit);
+  })();
 
   $("btn-export").addEventListener("click", async () => {
     try {
@@ -1744,26 +2054,6 @@
       a.click();
       URL.revokeObjectURL(a.href);
       showBanner(t("exported"));
-    } catch (err) {
-      showBanner(err.message, true);
-    }
-  });
-
-  $("btn-backup").addEventListener("click", async () => {
-    try {
-      const data = await api("/api/backup", { method: "POST" });
-      showBanner(t("backupSaved").replace("{file}", data.file));
-    } catch (err) {
-      showBanner(err.message, true);
-    }
-  });
-
-  $("btn-restore").addEventListener("click", async () => {
-    if (!confirm(t("restoreConfirm"))) return;
-    try {
-      applyPayload(await api("/api/restore-source", { method: "POST" }));
-      renderAll();
-      showBanner(t("restored"));
     } catch (err) {
       showBanner(err.message, true);
     }
@@ -1832,16 +2122,54 @@
     } catch (_) {}
   });
 
+  async function showActivateScreen() {
+    $("app").classList.add("hidden");
+    $("setup-screen").classList.add("hidden");
+    $("activate-screen").classList.remove("hidden");
+    try {
+      const data = await fetch("/api/bootstrap").then((r) => r.json());
+      $("device-id").textContent = data.deviceId || "";
+      showVersion(data.version || "");
+    } catch (_) {}
+  }
   async function boot() {
     if (blocked) return;
     applyI18n();
     const data = await api("/api/bootstrap");
+    if (!data.activated) {
+      $("activate-key").value = "";
+      $("activate-error").textContent = "";
+      await showActivateScreen();
+      return;
+    }
+    $("activate-screen").classList.add("hidden");
     applyPayload(data);
     if (data.setup) $("setup-screen").classList.remove("hidden");
     else showApp();
   }
+  async function submitActivate() {
+    $("activate-error").textContent = "";
+    try {
+      await api("/api/activate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ key: ($("activate-key").value || "").trim() }),
+      });
+      $("activate-screen").classList.add("hidden");
+      await boot();
+    } catch (err) {
+      $("activate-error").textContent = err.message || t("activateBad");
+    }
+  }
+  $("btn-activate").addEventListener("click", () => submitActivate());
+  $("activate-key").addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      submitActivate();
+    }
+  });
   boot().catch((err) => {
-    $("setup-screen").classList.remove("hidden");
-    $("setup-error").textContent = err.message;
+    $("activate-screen").classList.remove("hidden");
+    $("activate-error").textContent = err.message;
   });
 })();

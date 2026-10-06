@@ -1,11 +1,14 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+from pathlib import Path
+
+APP_VERSION = Path("VERSION").read_text(encoding="utf-8").strip() or "1.0.0"
 
 a = Analysis(
     ['app.py'],
     pathex=[],
     binaries=[],
-    datas=[('web', 'web')],
+    datas=[('web', 'web'), ('VERSION', '.')],
     hiddenimports=['openpyxl.cell._writer'],
     hookspath=[],
     hooksconfig={},
@@ -48,6 +51,8 @@ app = BUNDLE(
     icon=None,
     bundle_identifier='com.templeaccounts.app',
     info_plist={
+        'CFBundleShortVersionString': APP_VERSION,
+        'CFBundleVersion': APP_VERSION,
         'NSHighResolutionCapable': True,
         'NSSupportsAutomaticTermination': False,
         'NSSupportsSuddenTermination': False,

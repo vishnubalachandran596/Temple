@@ -31,10 +31,15 @@ fi
 
 # Windowless server apps get quit by macOS unless these are false.
 PLIST="$APP/Contents/Info.plist"
+VER="$(tr -d '[:space:]' < VERSION)"
 /usr/libexec/PlistBuddy -c "Delete :NSSupportsAutomaticTermination" "$PLIST" 2>/dev/null || true
 /usr/libexec/PlistBuddy -c "Add :NSSupportsAutomaticTermination bool false" "$PLIST"
 /usr/libexec/PlistBuddy -c "Delete :NSSupportsSuddenTermination" "$PLIST" 2>/dev/null || true
 /usr/libexec/PlistBuddy -c "Add :NSSupportsSuddenTermination bool false" "$PLIST"
+/usr/libexec/PlistBuddy -c "Delete :CFBundleShortVersionString" "$PLIST" 2>/dev/null || true
+/usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $VER" "$PLIST"
+/usr/libexec/PlistBuddy -c "Delete :CFBundleVersion" "$PLIST" 2>/dev/null || true
+/usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $VER" "$PLIST"
 
 # Ad-hoc sign (no Apple Developer ID).
 codesign --force --deep --sign - "$APP"
