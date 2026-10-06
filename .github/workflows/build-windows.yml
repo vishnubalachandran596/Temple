@@ -21,7 +21,8 @@ jobs:
         run: |
           python -m venv .venv
           .\.venv\Scripts\pip install -r requirements.txt
-          .\.venv\Scripts\pyinstaller --noconfirm --clean --onefile --noconsole --name TempleAccounts --hidden-import openpyxl.cell._writer --add-data "web;web" --add-data "VERSION;." app.py
+          .\.venv\Scripts\pyinstaller --noconfirm --clean --onefile --noconsole --name TempleAccounts --hidden-import openpyxl.cell._writer --add-data "web;web" app.py
+          Get-ChildItem dist
           if (-not (Test-Path dist\TempleAccounts.exe)) { throw "exe was not built" }
       - uses: actions/upload-artifact@v4
         with:
@@ -41,10 +42,14 @@ jobs:
           chmod +x build-mac.sh
           ./build-mac.sh
           test -d dist/TempleAccounts.app
+          # GitHub artifacts/releases cannot attach a .app folder; zip on macOS so the bundle stays intact.
+          ditto -c -k --keepParent dist/TempleAccounts.app dist/TempleAccounts.app.zip
+          test -f dist/TempleAccounts.app.zip
+          ls -la dist
       - uses: actions/upload-artifact@v4
         with:
           name: macos-app
-          path: dist/TempleAccounts.app
+          path: dist/TempleAccounts.app.zip
           if-no-files-found: error
 
   release:
@@ -55,13 +60,10 @@ jobs:
         with:
           merge-multiple: true
           path: dist
-      - name: List artifacts
+      - name: Check artifacts
         run: |
           ls -la dist
           test -f dist/TempleAccounts.exe
-          test -d dist/TempleAccounts.app
-          # GitHub Releases can only attach files, not a .app folder.
-          (cd dist && zip -r TempleAccounts.app.zip TempleAccounts.app)
           test -f dist/TempleAccounts.app.zip
       - name: Publish downloadable release
         uses: softprops/action-gh-release@v2

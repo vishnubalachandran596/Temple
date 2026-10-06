@@ -2,6 +2,8 @@
 
 A simple order and expense tracker for temples or small scale operations.
 
+**Agents / architecture:** [AGENTS.md](AGENTS.md) (Cursor + Claude). Short pointers: [CLAUDE.md](CLAUDE.md), `.cursor/rules/`.
+
 Double-click `TempleAccounts.exe` (Windows). It starts a local server and opens **http://127.0.0.1:8765** in a new browser tab. Only one copy can run at a time; a second click reopens that tab.
 
 ## First run
@@ -42,9 +44,15 @@ GitHub can only attach a file, so the download is `TempleAccounts.app` inside a 
 
 A signature Gatekeeper fully trusts needs a paid [Apple Developer](https://developer.apple.com) account (~$99/year) plus notarization. This Mac build is **ad-hoc signed** only.
 
+## Architecture (short)
+
+JSON (`data/state.json`) is the source of truth. `operating.xlsx` is the live working copy. Export writes a **new** workbook. Date range From/To filters the UI and export only; storage keeps every row.
+
+Activation is per machine and **per app version** (`VERSION`). A 1.0.0 key does not unlock a later release. Mint with `python3 app.py --make-key [mac]`.
+
 Each push to `main` rebuilds **latest** (`TempleAccounts.exe` / `TempleAccounts.app.zip`).
 
-Tag `release/1.0.0` (must match `VERSION`) runs a separate workflow and publishes versioned files (`TempleAccounts-1.0.0.exe` / `TempleAccounts-1.0.0.app.zip`). Activation keys are bound to that version.
+Tag `release/x.y.z` (must match `VERSION`) runs a **separate** workflow and publishes versioned files (`TempleAccounts-1.0.0.exe` / `TempleAccounts-1.0.0.app.zip`).
 
 Local Windows (Git Bash): `./build.sh`  
 Local Mac: `./build-mac.sh` (writes `dist/TempleAccounts.app`)

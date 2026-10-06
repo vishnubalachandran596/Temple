@@ -1,0 +1,15 @@
+---
+description: Release-specific activation keys — VERSION is part of the key
+alwaysApply: true
+---
+
+# Activation (release-level keys)
+
+Details: **AGENTS.md** → “Release-level activation keys”.
+
+- App version lives in `VERSION` and the `APP_VERSION` string in `app.py` (keep them identical; today `1.0.0`). It is shown in the UI and baked into Mac plist.
+- Key = Base64(normalized MAC + unlock phrase + **VERSION**). HMAC(phrase+version, MAC) is also accepted.
+- A key for 1.0.0 must **not** unlock 1.1.0. Bump `VERSION`, then mint new keys. Tag `release/x.y.z` must match `VERSION`.
+- Recheck **live** `device_id()` on every launch and API call. Copied `license.json` on another machine fails. Stored `appVersion` must match current `VERSION`.
+- Keep the unlock phrase as a byte list in `_unlock_pw()`. Never a plaintext assignment. Never commit `licensing/`.
+- Mint: `python3 app.py --make-key [mac]`. Overlay `#activate-screen` until `POST /api/activate`; other APIs 403.

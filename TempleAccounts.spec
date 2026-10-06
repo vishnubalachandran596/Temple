@@ -8,7 +8,7 @@ a = Analysis(
     ['app.py'],
     pathex=[],
     binaries=[],
-    datas=[('web', 'web'), ('VERSION', '.')],
+    datas=[('web', 'web')],
     hiddenimports=['openpyxl.cell._writer'],
     hookspath=[],
     hooksconfig={},

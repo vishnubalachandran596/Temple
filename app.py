@@ -36,25 +36,7 @@ PORT = 8765
 URL = f"http://{HOST}:{PORT}"
 
 
-def _read_version_file() -> str:
-    paths = []
-    if getattr(sys, "frozen", False):
-        meipass = getattr(sys, "_MEIPASS", None)
-        if meipass:
-            paths.append(Path(meipass) / "VERSION")
-        paths.append(Path(sys.executable).resolve().parent / "VERSION")
-    paths.append(Path(__file__).resolve().parent / "VERSION")
-    for p in paths:
-        try:
-            text = p.read_text(encoding="utf-8").strip()
-        except Exception:
-            continue
-        if text:
-            return text
-    return "1.0.0"
-
-
-APP_VERSION = _read_version_file()
+APP_VERSION = "1.0.0"  # keep identical to the VERSION file
 
 MAROON = "7B1E1E"
 GOLD = "F4E1B5"

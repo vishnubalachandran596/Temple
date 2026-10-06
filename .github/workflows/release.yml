@@ -23,6 +23,10 @@ jobs:
             echo "Tag $TAG does not match VERSION file ($FILE_VER)"
             exit 1
           fi
+          if ! grep -q "APP_VERSION = \"$VERSION\"" app.py; then
+            echo "app.py APP_VERSION does not match VERSION file ($VERSION)"
+            exit 1
+          fi
           echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v5
         with:
@@ -31,11 +35,14 @@ jobs:
         shell: pwsh
         run: |
           $ver = $env:APP_VERSION
-          $name = "TempleAccounts-$ver"
           python -m venv .venv
           .\.venv\Scripts\pip install -r requirements.txt
-          .\.venv\Scripts\pyinstaller --noconfirm --clean --onefile --noconsole --name $name --hidden-import openpyxl.cell._writer --add-data "web;web" --add-data "VERSION;." app.py
-          if (-not (Test-Path "dist\$name.exe")) { throw "exe was not built" }
+          # PyInstaller --name cannot contain dots (1.0.0). Build TempleAccounts.exe, then rename.
+          .\.venv\Scripts\pyinstaller --noconfirm --clean --onefile --noconsole --name TempleAccounts --hidden-import openpyxl.cell._writer --add-data "web;web" app.py
+          Get-ChildItem dist
+          if (-not (Test-Path dist\TempleAccounts.exe)) { throw "exe was not built" }
+          Move-Item -Force dist\TempleAccounts.exe "dist\TempleAccounts-$ver.exe"
+          if (-not (Test-Path "dist\TempleAccounts-$ver.exe")) { throw "versioned exe missing" }
       - uses: actions/upload-artifact@v4
         with:
           name: windows-exe
@@ -68,10 +75,13 @@ jobs:
           codesign --force --deep --sign - "dist/TempleAccounts-${APP_VERSION}.app"
           xattr -cr "dist/TempleAccounts-${APP_VERSION}.app" || true
           test -d "dist/TempleAccounts-${APP_VERSION}.app"
+          ditto -c -k --keepParent "dist/TempleAccounts-${APP_VERSION}.app" "dist/TempleAccounts-${APP_VERSION}.app.zip"
+          test -f "dist/TempleAccounts-${APP_VERSION}.app.zip"
+          ls -la dist
       - uses: actions/upload-artifact@v4
         with:
           name: macos-app
-          path: dist/TempleAccounts-${{ env.APP_VERSION }}.app
+          path: dist/TempleAccounts-${{ env.APP_VERSION }}.app.zip
           if-no-files-found: error
 
   release:
@@ -88,12 +98,10 @@ jobs:
         with:
           merge-multiple: true
           path: dist
-      - name: Pack Mac app
+      - name: Check artifacts
         run: |
           ls -la dist
           test -f "dist/TempleAccounts-${APP_VERSION}.exe"
-          test -d "dist/TempleAccounts-${APP_VERSION}.app"
-          (cd dist && zip -r "TempleAccounts-${APP_VERSION}.app.zip" "TempleAccounts-${APP_VERSION}.app")
           test -f "dist/TempleAccounts-${APP_VERSION}.app.zip"
       - name: Publish versioned release
         uses: softprops/action-gh-release@v2
