@@ -520,27 +520,48 @@ def _unlock_pw() -> str:
     )).decode("ascii")
 
 
-def mint_activation_key(dev: str) -> str:
-    """Base64(device ID + unlock key + app version). Keys are version-specific."""
-    raw = (normalize_device_id(dev) + _unlock_pw() + APP_VERSION).encode("utf-8")
-    return base64.b64encode(raw).decode("ascii")
+def _unlock_plain(dev: str, with_version: bool = False) -> bytes:
+    text = normalize_device_id(dev) + _unlock_pw()
+    if with_version:
+        text += APP_VERSION
+    return text.encode("utf-8")
 
 
-def _key_eq(entered: str, expected: str) -> bool:
-    a = hashlib.sha256((entered or "").strip().encode("utf-8")).digest()
-    b = hashlib.sha256((expected or "").strip().encode("utf-8")).digest()
-    return hmac.compare_digest(a, b)
+def mint_activation_key(dev: str, secret: str | None = None) -> str:
+    """Base64(device ID + unlock key). Same string you paste into a Base64 encoder."""
+    phrase = (secret or "").strip() or _unlock_pw()
+    return base64.b64encode((normalize_device_id(dev) + phrase).encode("utf-8")).decode("ascii")
+
+
+def _b64_bytes(entered: str) -> bytes:
+    compact = "".join((entered or "").split())
+    if not compact:
+        return b""
+    pad = "=" * ((4 - len(compact) % 4) % 4)
+    try:
+        return base64.b64decode(compact + pad)
+    except Exception:
+        return b""
+
+
+def _bytes_eq(a: bytes, b: bytes) -> bool:
+    return hmac.compare_digest(hashlib.sha256(a).digest(), hashlib.sha256(b).digest())
 
 
 def activation_ok(key: str) -> bool:
-    got = "".join((key or "").split())
     live = device_id()
-    expected = mint_activation_key(live)
+    got = _b64_bytes(key)
+    if not got:
+        return False
+    plain = _unlock_plain(live, False)
+    with_ver = _unlock_plain(live, True)
     material = (_unlock_pw() + APP_VERSION).encode("utf-8")
-    hmac_key = base64.b64encode(
-        hmac.new(material, live.encode("utf-8"), hashlib.sha256).digest()
-    ).decode("ascii")
-    return _key_eq(got, expected) or _key_eq(got, hmac_key)
+    hmac_raw = hmac.new(material, live.encode("utf-8"), hashlib.sha256).digest()
+    return (
+        _bytes_eq(got, plain)
+        or _bytes_eq(got, with_ver)
+        or _bytes_eq(got, hmac_raw)
+    )
 
 
 def license_is_valid() -> bool:
@@ -2280,10 +2301,12 @@ def handle_cli() -> bool:
     if args[0] in ("--make-key", "--license-key"):
         configure_stdio()
         raw = args[1] if len(args) > 1 else device_id()
+        secret = args[2] if len(args) > 2 else None
         dev = normalize_device_id(raw)
+        phrase = (secret or "").strip() or _unlock_pw()
         print("Device ID:", dev)
-        print("Version:", APP_VERSION)
-        print("Activation key:", mint_activation_key(dev), flush=True)
+        print("Encode this:", dev + phrase)
+        print("Activation key:", mint_activation_key(dev, phrase), flush=True)
         return True
     return False
 

@@ -18,7 +18,7 @@
     <div class="card setup-card">
       <h1 data-i18n="activateTitle">Activate</h1>
       <p id="app-version" class="muted app-version"></p>
-      <p data-i18n="activateBody">Send this device ID. Encode it with your unlock key and this app version, then Base64. That key works only on this computer and this version.</p>
+      <p data-i18n="activateBody">Send this device ID. Concatenate it with your unlock key, then Base64. That key works only on this computer.</p>
       <p class="muted" data-i18n="deviceId">Device ID</p>
       <p id="device-id" class="device-id"></p>
       <label><span data-i18n="activationKey">Activation key</span>
@@ -236,6 +236,6 @@
       </div>
     </section>
   </div>
-  <script src="/app.js?v=100"></script>
+  <script src="/app.js?v=101"></script>
 </body>
 </html>

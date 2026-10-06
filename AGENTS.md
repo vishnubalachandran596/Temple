@@ -74,11 +74,16 @@ Seeded masters are empty. Opening cash/bank start at 0. Header **From / To** is 
 
 ## Release-level activation keys
 
-`VERSION` (today **1.0.0**) is part of the key material. **Each release needs a new key.** A 1.0.0 key must not unlock 1.1.0.
+Each later release uses a **different unlock phrase**. A 1.0.0 key must not unlock 1.1.0 unless the phrase is unchanged.
 
-Mint: `python3 app.py --make-key [mac]`
+**Mint (agent or CLI):** give a device ID and the secret. Cursor skill/agent: `.cursor/skills/temple-unlock-key/` and `.cursor/agents/temple-unlock.md`.
 
-Payload: **Base64(normalized MAC + unlock phrase + `VERSION`)**. HMAC form is also accepted: Base64(HMAC-SHA256(phrase+version, MAC)).
+```
+python3 .cursor/skills/temple-unlock-key/scripts/make_unlock.py DEVICE_ID SECRET
+python3 app.py --make-key DEVICE_ID SECRET
+```
+
+Payload: **Base64(normalized MAC + unlock phrase)**. Concatenate those two strings with no space or separator, then Base64. The previous form that appended `VERSION` is still accepted on 1.0.0.
 
 Every launch and every API call re-reads this computer’s live MAC (`device_id()`). Stored `license.json` is not enough; a copied license on another machine fails. `license.json` also stores `appVersion`; mismatch with current `VERSION` is invalid.
 

@@ -9,4 +9,4 @@ Read **[AGENTS.md](AGENTS.md)** before any change. That file is the source of tr
 
 Cursor loads the same file as the workspace agent rule. Project rules in `.cursor/rules/` are short reminders that point here.
 
-Mint a key: `python3 app.py --make-key [mac]` → Base64(device ID + unlock phrase + `VERSION`).
+Mint a key: `python3 app.py --make-key [mac]` → Base64(device ID + unlock phrase).
