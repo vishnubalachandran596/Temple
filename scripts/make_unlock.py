@@ -15,7 +15,7 @@ def normalize_device_id(raw: str) -> str:
     return (raw or "").strip().lower()
 
 
-def mint(device_id: str, secret: str) -> str:
+def mint(device_id: str, secret: str) -> tuple[str, str, str]:
     phrase = (secret or "").strip()
     if not phrase:
         raise ValueError("secret key is required")

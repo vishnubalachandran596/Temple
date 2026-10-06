@@ -8,7 +8,7 @@ alwaysApply: true
 Details: **AGENTS.md** → “Release-level activation keys”.
 
 - App version lives in `VERSION` and the `APP_VERSION` string in `app.py` (keep them identical; today `1.0.0`). It is shown in the UI and baked into Mac plist.
-- Key = Base64(normalized MAC + unlock phrase). Mint with the **Temple Unlock** agent or `python3 .cursor/skills/temple-unlock-key/scripts/make_unlock.py DEVICE_ID SECRET`. Later versions get a different phrase. The old `…+VERSION` key is still accepted on 1.0.0.
+- Key = Base64(normalized MAC + unlock phrase). Any AI: **AGENTS.md** → “Temple Unlock”. `python3 scripts/make_unlock.py DEVICE_ID SECRET`. Later versions get a different phrase. The old `…+VERSION` key is still accepted on 1.0.0.
 - A key for 1.0.0 must **not** unlock 1.1.0. Bump `VERSION`, then mint new keys. Tag `release/x.y.z` must match `VERSION`.
 - Recheck **live** `device_id()` on every launch and API call. Copied `license.json` on another machine fails. Stored `appVersion` must match current `VERSION`.
 - Keep the unlock phrase as a byte list in `_unlock_pw()`. Never a plaintext assignment. Never commit `licensing/`.

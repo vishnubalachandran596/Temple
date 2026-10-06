@@ -5,7 +5,7 @@ description: Creates a Temple Accounts unlock/activation code from a device ID a
 
 # Temple unlock key
 
-Mint the activation code the Activate screen expects.
+Mint the activation code the Activate screen expects. Same skill for Cursor, Claude, and any other agent that loads this repo.
 
 ## Formula
 
@@ -21,7 +21,7 @@ The secret is whatever the user provides. Do not hardcode it. Do not commit it. 
 From the Temple repo root:
 
 ```bash
-python3 .cursor/skills/temple-unlock-key/scripts/make_unlock.py "DEVICE_ID" "SECRET"
+python3 scripts/make_unlock.py "DEVICE_ID" "SECRET"
 ```
 
 Or:
@@ -42,5 +42,3 @@ Show:
 
 - Device ID (normalized)
 - Unlock code (the Base64 string to paste into the app)
-
-Example: device `5ABB233117CE` and a secret mint to the same code as `5a:bb:23:31:17:ce` plus that secret.

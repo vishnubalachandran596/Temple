@@ -9,8 +9,10 @@ Remote: `git@github.com:vishnubalachandran596/Temple.git` (`main`).
 Also loaded as:
 
 - Cursor workspace agent file (`AGENTS.md`)
-- Claude Code (`CLAUDE.md` → this file)
-- Cursor project rules (`.cursor/rules/`)
+- Claude Code (`CLAUDE.md`, `.claude/agents/`, `.claude/skills/`)
+- Cursor project rules / agent / skill (`.cursor/rules/`, `.cursor/agents/`, `.cursor/skills/`)
+- GitHub Copilot (`.github/copilot-instructions.md`)
+- Gemini (`GEMINI.md` → this file)
 
 ---
 
@@ -72,14 +74,32 @@ Seeded masters are empty. Opening cash/bank start at 0. Header **From / To** is 
 
 ---
 
+## Temple Unlock (any AI)
+
+When the user gives a **device ID** (MAC) and a **secret key** and wants an unlock / activation / license code:
+
+1. If either value is missing, ask for it.
+2. From the repo root run (do **not** invent Base64 by hand):
+
+```
+python3 scripts/make_unlock.py DEVICE_ID SECRET
+```
+
+Same thing: `python3 app.py --make-key DEVICE_ID SECRET`
+
+3. Return the printed **Unlock code** for the Activate screen.
+4. Do not append `VERSION`. Do not store or commit the secret.
+
+Copies of this agent (same instructions): `.cursor/agents/temple-unlock.md`, `.claude/agents/temple-unlock.md`. Skills: `.cursor/skills/temple-unlock-key/`, `.claude/skills/temple-unlock-key/`.
+
 ## Release-level activation keys
 
 Each later release uses a **different unlock phrase**. A 1.0.0 key must not unlock 1.1.0 unless the phrase is unchanged.
 
-**Mint (agent or CLI):** give a device ID and the secret. Cursor skill/agent: `.cursor/skills/temple-unlock-key/` and `.cursor/agents/temple-unlock.md`.
+**Mint (any AI, Cursor, Claude, Copilot, Gemini):** see **Temple Unlock** above.
 
 ```
-python3 .cursor/skills/temple-unlock-key/scripts/make_unlock.py DEVICE_ID SECRET
+python3 scripts/make_unlock.py DEVICE_ID SECRET
 python3 app.py --make-key DEVICE_ID SECRET
 ```
 

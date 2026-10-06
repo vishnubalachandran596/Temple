@@ -2,7 +2,7 @@
 
 A simple order and expense tracker for temples or small scale operations.
 
-**Agents / architecture:** [AGENTS.md](AGENTS.md) (Cursor + Claude). Short pointers: [CLAUDE.md](CLAUDE.md), `.cursor/rules/`.
+**Agents / architecture:** [AGENTS.md](AGENTS.md) (Cursor, Claude, Copilot, Gemini). Unlock codes: `python3 scripts/make_unlock.py DEVICE_ID SECRET`.
 
 Double-click `TempleAccounts.exe` (Windows). It starts a local server and opens **http://127.0.0.1:8765** in a new browser tab. Only one copy can run at a time; a second click reopens that tab.
 

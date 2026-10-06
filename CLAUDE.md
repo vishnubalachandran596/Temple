@@ -1,12 +1,12 @@
 # Temple Accounts
 
-Read **[AGENTS.md](AGENTS.md)** before any change. That file is the source of truth for:
+Read **[AGENTS.md](AGENTS.md)** before any change. That file is the source of truth for stack, architecture, guardrails, keys, and packaging.
 
-- Stack and architecture (one `app.py` + vanilla `web/`, JSON vs live Excel)
-- Guardrails (no Flask/React, no force-push `main`, never commit `data/` or `licensing/`)
-- Release-level activation keys (`VERSION` is in the key; 1.0.0 keys do not unlock later versions)
-- Product / UI rules, packaging, and the two GitHub Actions (`latest` vs `release/x.y.z`)
+**Temple Unlock** (device ID + secret → unlock code): follow **AGENTS.md** → “Temple Unlock (any AI)”, or `.claude/agents/temple-unlock.md`.
 
-Cursor loads the same file as the workspace agent rule. Project rules in `.cursor/rules/` are short reminders that point here.
+```
+python3 scripts/make_unlock.py DEVICE_ID SECRET
+python3 app.py --make-key DEVICE_ID SECRET
+```
 
-Mint a key: `python3 app.py --make-key [mac]` → Base64(device ID + unlock phrase).
+Do not invent Base64. Do not commit the secret.

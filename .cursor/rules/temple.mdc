@@ -13,3 +13,4 @@ Full rules: **AGENTS.md** (also **CLAUDE.md**). Read it before changing code.
 - Never commit `data/`, Excel, `.venv`, `dist/`, logs, or `licensing/`. Commit / push / tag only when asked. Do not force-push `main`.
 - Bind `127.0.0.1:8765`. Test UI against `python3 app.py`, not the frozen `.app`. Kill whatever already owns 8765 first.
 - Two releases: push `main` → unversioned `latest`. Tag `release/x.y.z` (must match `VERSION`) → `TempleAccounts-x.y.z.exe` / `.app`.
+- Unlock codes: **AGENTS.md** → “Temple Unlock”. `python3 scripts/make_unlock.py DEVICE_ID SECRET`. Also `.claude/agents/` and `.cursor/agents/`.
