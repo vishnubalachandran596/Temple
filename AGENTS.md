@@ -41,12 +41,14 @@ web/ (index.html, app.js, styles.css)
      ┌──────────┼──────────┐
      │          │          │
 state.json  operating.xlsx  license.json
- (truth)     (live copy)    (activation)
+ (truth)     (live copy)    (licence key)
 ```
 
 | Path | Role |
 |------|------|
-| `app.py` | Server, JSON/Excel, uniqueness, pivots, license, quit, packaging paths |
+| `app.py` | Whole backend: server, JSON/Excel read and write, rules, pivots data, licence check, quit, packaging paths (code map below) |
+| `config/licence_keys.json` | Public Ed25519 key(s) for licence verification (no secrets). Bundled into builds |
+| `tests/` | pytest suite for licensing (`test_licence.py`, `licence_helpers.py`) |
 | `web/` | UI (served as static files) |
 | `VERSION` | App version string (`1.0.0`). Source of truth for keys, UI, Mac plist, GHA |
 | `build.sh` | Local Windows exe (`TempleAccounts.exe`) |
@@ -55,7 +57,7 @@ state.json  operating.xlsx  license.json
 | `.github/workflows/build-windows.yml` | Job **Build apps** — push `main` → tag `latest` |
 | `.github/workflows/release.yml` | Job **Release versioned apps** — tag `release/x.y.z` |
 
-**Stack:** one Python file + vanilla web. Python **stdlib HTTP**. Dependencies: `openpyxl` and `pyinstaller` only (`requirements.txt`).
+**Stack:** one Python file + vanilla web. Python **stdlib HTTP**. Dependencies (`requirements.txt`): `openpyxl` (reading workbooks), `cryptography` (licence signature check), `pyinstaller` (builds). Excel is **written** by the app's own raw-XML writer, not openpyxl.
 
 Python **3.9** on the author’s Mac: keep `from __future__ import annotations`. Put `global NAME` at the **top** of any function that assigns a module global.
 
@@ -70,6 +72,62 @@ JSON is the source of truth. Excel is a live working copy.
 5. **Export** builds a **new** xlsx from current JSON. It must not overwrite operating.
 
 Seeded masters are empty. Opening cash/bank start at 0. Header **From / To** is a view/export filter (`settings.dateFrom` / `dateTo`); it does not delete rows.
+
+### Code map (where things live)
+
+**`app.py`** (single file, top to bottom): constants and transliteration (`transliterate_ml/en`, `_phonetic_*`, `person_stored/label`, vocab tables `NAKSH_ML`, `PAY_ML`, `NAME_ML`) · master names (`item_label`, `fill_item_ml`, `split_master_names`) · paths (`app_dir`, `web_dir`, `config_dir`, `data_dir`, `state_path`, `operating_path`, `license_path`) · **licensing** (`LicenceError`, `raw_machine_id`, `device_hash`, `licence_keys`, `verify_licence`, `licence_info`, `stored_licence`, `license_is_valid`, `save_license`) · state (`seed_state`, `normalize_state`, `load_state_from_disk`, `save_state`, `write_operating_excel`, `maybe_reload_excel`, `keep_live_excel_from_overwriting_ui`) · rules and maths (`period_bounds`, `clash_partners`, `validate_orders`, `assign_receipts`, `opening_at`, `apply_flow`, `month_flow*`, `period_boxes`, `months_in_period`, financial-year helpers) · Excel writer (`XFormula`, `XSheet`, `XBook`, `_pivot_cache_xml`, `_pivot_table_xml`, `save_xlsx_bytes`, `build_workbook`, `excel_font_name`) · Excel reader (`sheet_maps`, `parse_workbook`, `_parse_open_workbook`, `as_str/as_float/as_bool`) · export and combine (`state_for_export`, `take_backup`, `combine_problems`, `merge_states`) · HTTP (`Handler.do_GET/do_PUT/do_POST`, `parse_multipart`, `public_meta`) · process (`_shutdown`, `open_browser`, `configure_stdio`, `main`, `handle_cli` = only `--device-id`).
+
+**`web/app.js`** (one IIFE): i18n, transliteration and person helpers · period and opening-balance maths (`inPeriod`, `openingAt`, `applyFlow`, `setPeriodOpeningField`) · `combo()` searchable dropdown · API and autosave (`api`, `mergeById`, `scheduleSave`, `saveNow`, `runSave`, `applySaved`) · Poojas and Expense items tables · Orders/Expenses tables with Daily/Monthly/Yearly scope (`mountScope`, `setView`, `renderScoped`, `orderRow`, `expenseRow`, `periodCell`, clash marking) · Pivots (`renderDayPivot`, `renderMonthPivot`, `renderYearPivot`) · header (`paintTemple`, `paintOpening`) · busy shield and `flushEdits` · Combine Data screens · Malayalam keyboard (`buildKeyboard`, `kbdType`) · Start form (`showStartForm`) · upload/open · licence UI (`renderLicenceStatus`, `showActivateScreen`, `submitActivate`) and `boot()`.
+
+**`web/index.html`** overlays: `#lock-screen`, `#activate-screen`, `#setup-screen`, `#start-screen`, `#busy-screen`, `#combine-screen`, `#ml-kbd`; then `#app` with the header, `#banner`, five tab panels. **`web/styles.css`**: light theme only.
+
+### HTTP API (all on 127.0.0.1:8765; all responses `Cache-Control: no-store`)
+
+| Method and path | Licence needed | Purpose |
+|---|---|---|
+| GET `/`, `/index.html`, `/styles.css`, `/app.js` | no | static UI |
+| GET `/api/bootstrap` | no | `{activated, deviceId, version, setup, state, meta, pivots, licence}` |
+| POST `/api/activate` | no | `{key}` → verify, store; failure 400 `{error, code}` (English) |
+| POST `/api/quit` | no | save and stop the server |
+| GET `/api/state` | yes | current state (runs the Excel reload check first) |
+| PUT `/api/state` | yes | autosave: normalise, validate (400 on error), assign receipts; lean reply (receipts + masters) |
+| GET `/api/export` | yes | new workbook for the From–To range (never overwrites `operating.xlsx`) |
+| POST `/api/create` | yes | Create new Excel (empty masters) |
+| POST `/api/import`, `/api/open-another` | yes | Use existing Excel / header Open (multipart `file`) |
+| POST `/api/combine` | yes | merge another Temple workbook after checks (backup first) |
+| POST `/api/reload-excel` | yes | window-focus check: parse `operating.xlsx` back if newer |
+| POST `/api/save-excel`, `/api/backup`, `/api/create-replace` | yes | exist but the UI does not call them |
+
+### Data model (`data/state.json`; JSON is the truth, ids are `uuid4().hex[:12]`)
+
+- `settings`: `templeName`, `fyStart` (books start), `dateFrom`, `dateTo`, `openingCash`, `openingBank`, `periodOpenings` (`{ "YYYY-MM-DD": {cash, bank} }`), `nextReceipt`, `language` (`en`|`ml`).
+- `poojas[]`: `id`, `name`, `nameMl`, `frequency` (`one|day|month|year|duration`), `price`, `variable`, `duplicatesAllowed`. `expenseItems[]`: `id`, `name`, `nameMl`, `price`, `variable`. Both sorted by English name.
+- `orders[]`: `id`, `date`, `receiptNo`, `poojaId`, `periodStart`, `periodEnd`, `amount`, `name`, `nameMl`, `nakshathra`, `paymentMode`, `refNumber`. `expenses[]`: `id`, `date`, `itemId`, `amount`, `person`, `personMl`, `remarks`, `paymentMode`.
+- `normalize_state()` is the single place that coerces and defaults everything. The server does not recompute amounts (the UI does).
+
+### Feature index (what the app does, and where it is described)
+
+| Feature | Where |
+|---|---|
+| Offline licence activation (Ed25519, device-bound, `.lic` file, Buy button, Licence info) | *Licensing* below |
+| Create new / Use existing Excel, Start form, Open | *Architecture* above, *Product rules* |
+| Poojas and Expense items masters (alphabetical, unique names) | *Product rules* |
+| Orders and Expenses, Daily/Monthly/Yearly views, receipts, duplicate rows, clash blocking | *Product rules* |
+| Autosave (400 ms), live `operating.xlsx`, reload on window focus, Excel-open banner | *Architecture* |
+| Opening cash/bank per period, locked fields, double-click to change | *Product rules* |
+| Pivots Daily/Monthly/Yearly (UI) and native PivotTables (Excel) | *Product rules* |
+| Combine Data (merge another workbook, backup, full mismatch list) | *Product rules* |
+| Export (new workbook, busy loader) | *Product rules* |
+| English/Malayalam display, transliteration, Malayalam keyboard (ക) | *Product rules* |
+| Single tab (BroadcastChannel) and single process (port bind) | *UI conventions* |
+| Quit button, logging to `temple.log` when windowed | *Packaging* |
+| Builds and releases (`latest` on push, versioned on tag) | *Packaging and releases* |
+
+### Testing
+
+- `python -m pytest tests -q` runs 15 licence tests with a throwaway keypair (`tests/licence_helpers.py` points the app at a temp config and data dir via `TEMPLE_LICENCE_KEYS` and `TEMPLE_DATA_DIR`). Both CI workflows run it before building.
+- Other env hooks: `TEMPLE_PORT`, `TEMPLE_NO_BROWSER=1`.
+- There are no committed browser tests. UI changes are checked by hand in a browser (or a throwaway Playwright script) against `python3 app.py`.
 
 ---
 
@@ -139,7 +197,7 @@ When bumping a release:
 
 ## Packaging and releases
 
-- **Windows:** PyInstaller `--onefile --noconsole`. `--add-data "web;web"`. App version is the `APP_VERSION` string in `app.py` (keep identical to `VERSION`). Do not pass `--name` with dots (`1.0.0`); build `TempleAccounts.exe` then rename for a versioned release.
+- **Windows:** PyInstaller `--onefile --noconsole`. `--add-data "web;web" --add-data "config;config"`. CI runs `python -m pytest tests -q` first. App version is the `APP_VERSION` string in `app.py` (keep identical to `VERSION`). Do not pass `--name` with dots (`1.0.0`); build `TempleAccounts.exe` then rename for a versioned release.
 - **Mac:** `--onedir --windowed` `.app`. **Never** onefile+windowed (exits immediately). Ad-hoc `codesign --sign -` only — there is **no Apple Developer account**. Local ship is the `.app` only (no zip, no helper `.command`). First launch may need right-click → Open because of Gatekeeper.
 - Frozen Mac `print()` crashes if stdout is None — `configure_stdio()` must run before any print, logging to `temple.log` beside the app.
 - `app_dir()`: inside `.app/Contents/MacOS/` return the folder that **contains** the `.app`.

@@ -25,8 +25,8 @@ If the question is about the proposal campaign, pricing, the deck or past emails
 
 ## Quick facts (check the docs if unsure)
 
-- Local app: one `app.py` (stdlib `ThreadingHTTPServer`) plus vanilla `web/`. Binds `http://127.0.0.1:8765`. Dependencies: `openpyxl`, `pyinstaller` only. Python 3.9 compatible.
-- Data in `data/` next to the exe or `.app`: `state.json` (source of truth), `operating.xlsx` (live copy), `license.json` (activation). Never committed.
+- Local app: one `app.py` (stdlib `ThreadingHTTPServer`) plus vanilla `web/`. Binds `http://127.0.0.1:8765`. Dependencies: `openpyxl`, `cryptography`, `pyinstaller`. Excel is written by the app's own raw-XML writer. Python 3.9 compatible.
+- Data in `data/` next to the exe or `.app`: `state.json` (source of truth), `operating.xlsx` (live copy), `license.json` (licence key). Never committed.
 - Tabs: Poojas, Expense items, Orders, Expenses, Pivots. Language en/ml in the header. Frequency words are never translated.
 - Orders/Expenses: Daily/Monthly/Yearly views (add only in Daily, auto-dated); lists alphabetical; Combine Data merges another workbook after checks (all failures listed) with a backup; Export shows a loader; ക button = Malayalam keyboard. Workbook sheets: Settings, Poojas, ExpenseItems, Orders, Expenses, Transactions, Pivots.
 - Pivots: Daily (one day's orders and expenses with that day's opening/closing cash and bank), Monthly (default) and Yearly. Excel has a `Pivots` sheet with three native PivotTables (Orders, Expenses, Day book; Year > Month > Date rows plus filters), fed by the Orders, Expenses and Transactions tables; import ignores Transactions and Pivots.
@@ -34,6 +34,8 @@ If the question is about the proposal campaign, pricing, the deck or past emails
 - Order amount comes from the pooja price and is read-only. Autosave about 400 ms. No Save, Backup or Restore button.
 - Export writes a new workbook. It never overwrites `operating.xlsx`. From/To filters views and export only.
 - Licensing is offline Ed25519: the website signs `VBL1-...` keys, the app holds only public keys in `config/licence_keys.json`. A key is bound to one computer (64-hex device hash), the product and the app major version. Copied `license.json` fails on another computer.
+- Orders/Expenses have Daily/Monthly/Yearly views (add only in Daily). Pivots: Daily/Monthly/Yearly. Combine Data merges another Temple workbook after full checks and a backup. Export shows a loader. The ക button is a Malayalam keyboard for fixing names. Excel has Settings, Poojas, ExpenseItems, Orders, Expenses, Transactions, Pivots (three native PivotTables).
+- Code map, API table, data model and feature index: `AGENTS.md` → Architecture. Tests: `python -m pytest tests -q`.
 - Two releases: push `main` gives `latest`; tag `release/x.y.z` (must match `VERSION`) gives versioned files.
 
 ## Guardrails to repeat when relevant

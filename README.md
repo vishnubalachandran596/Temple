@@ -54,6 +54,8 @@ A signature Gatekeeper fully trusts needs a paid [Apple Developer](https://devel
 
 JSON (`data/state.json`) is the source of truth. `operating.xlsx` is the live working copy. Export writes a **new** workbook. Date range From/To filters the UI and export only; storage keeps every row.
 
+Code map, HTTP API, data model and feature index: [AGENTS.md](AGENTS.md) → *Architecture*.
+
 Licensing is offline. The key is signed on the website (Ed25519); the app holds only the public key (`config/licence_keys.json`) and checks signature, product, major version, this computer's device ID and issue time. A key works on one computer; a new major version needs a new key. Full rules: [AGENTS.md](AGENTS.md) → *Licensing*. Tests: `python -m pytest tests -q`.
 
 Each push to `main` rebuilds **latest** (`TempleAccounts.exe` / `TempleAccounts.app.zip`).
