@@ -1,0 +1,19 @@
+---
+description: Mac/Windows packaging and the two GitHub Actions release tracks
+globs:
+  - build.sh
+  - build-mac.sh
+  - TempleAccounts.spec
+  - VERSION
+  - .github/workflows/**
+alwaysApply: false
+---
+
+# Packaging
+
+Details: **AGENTS.md** → “Packaging and releases”.
+
+- Windows: `--onefile --noconsole`, add `web` only. `--name` must be `TempleAccounts` (no dots). Rename the exe after build for `release/x.y.z`. Mac: `--onedir --windowed` `.app` only. **Never** onefile+windowed. Ad-hoc `codesign --sign -`. No local zip, no `.command`. CI zips the `.app` with `ditto` because GitHub Releases cannot attach a folder.
+- Frozen Mac: `configure_stdio()` before any print. `app_dir()` is the folder **containing** the `.app`. `NSSupportsAutomaticTermination` / `SuddenTermination` false. Open Chrome when installed.
+- Push `main` → **Build apps** → `latest` (`TempleAccounts.exe`, `TempleAccounts.app.zip`).
+- Tag `release/x.y.z` matching `VERSION` → **Release versioned apps** → `TempleAccounts-x.y.z.exe` and `TempleAccounts-x.y.z.app.zip`. Do not fold this into the latest workflow.

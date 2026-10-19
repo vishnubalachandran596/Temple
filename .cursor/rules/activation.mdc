@@ -1,0 +1,15 @@
+---
+description: Offline Ed25519 licence verification (public key only)
+alwaysApply: true
+---
+
+# Licensing
+
+Details: **AGENTS.md** → “Licensing”.
+
+- App version lives in `VERSION` and the `APP_VERSION` string in `app.py` (keep them identical; today `1.0.0`). Only the **major** number is bound into keys (`ver`).
+- Keys are `VBL1-` + base64url(payload) + `.` + base64url(Ed25519 signature). Public keys live in `config/licence_keys.json` (placeholder entries start with `REPLACE`). Device ID = 64-hex SHA-256 of `"temple-accounts|" + machine id`.
+- NEVER add a private key or shared secret to the repo. No key generator here; tests use a throwaway keypair.
+- Recheck on every launch and API call. Copied `license.json` on another machine fails. Overlay `#activate-screen` until `POST /api/activate`; other APIs 403.
+- Bind `127.0.0.1:8765`. Test UI against `python3 app.py`, not the frozen `.app`. Kill whatever already owns 8765 first.
+- Two releases: push `main` → unversioned `latest`. Tag `release/x.y.z` (must match `VERSION`) → `TempleAccounts-x.y.z.exe` / `.app`.

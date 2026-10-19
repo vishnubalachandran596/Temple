@@ -1,0 +1,172 @@
+# Temple Accounts — agent rules
+
+Canonical context for Cursor, Claude, and humans. Read this before changing code.
+
+General local accounts app for pooja income and expenses. Double-click starts a server on **http://127.0.0.1:8765** and opens a browser tab.
+
+Remote: `git@github.com:vishnubalachandran596/Temple.git` (`main`).
+
+Also loaded as:
+
+- Cursor workspace agent file (`AGENTS.md`)
+- Claude Code (`CLAUDE.md`, `.claude/agents/`, `.claude/skills/`)
+- Cursor project rules / agent / skill (`.cursor/rules/`, `.cursor/agents/`, `.cursor/skills/`)
+- GitHub Copilot (`.github/copilot-instructions.md`)
+- Gemini (`GEMINI.md` → this file)
+
+---
+
+## Guardrails (do not violate)
+
+- Do **not** change the stack without asking (no Flask/FastAPI/npm/React/File System Access API).
+- Do **not** commit `data/`, Excel, `.venv`, `dist/`, logs, devotee names, amounts, or any private key.
+- Do **not** force-push `main`. Commit / push / tag only when asked.
+- Do **not** add a private key or shared secret anywhere in the repo (licensing is public-key only, see *Licensing*).
+- Do **not** overwrite `operating.xlsx` on Export. Do not add Restore-from-source.
+- Do **not** let live Excel reload change `settings.language` or snap combo ids / `name`/`nameMl` to display labels. Only **Open / Import** replaces those from a workbook.
+- Do **not** put `.combo-list` inside `.table-wrap`. Do not remount `#flt-lang` when `dataset.id` already matches `settings.language`.
+- UI chrome stays English. Malayalam is **sheet content** only.
+- Test UI against `python3 app.py` on port 8765, not the frozen `.app` (it serves bundled old JS). Kill whatever already owns 8765 first.
+
+---
+
+## Architecture
+
+```
+web/ (index.html, app.js, styles.css)
+        HTTP 127.0.0.1:8765
+                │
+             app.py   ThreadingHTTPServer
+                │
+     ┌──────────┼──────────┐
+     │          │          │
+state.json  operating.xlsx  license.json
+ (truth)     (live copy)    (activation)
+```
+
+| Path | Role |
+|------|------|
+| `app.py` | Server, JSON/Excel, uniqueness, pivots, license, quit, packaging paths |
+| `web/` | UI (served as static files) |
+| `VERSION` | App version string (`1.0.0`). Source of truth for keys, UI, Mac plist, GHA |
+| `build.sh` | Local Windows exe (`TempleAccounts.exe`) |
+| `build-mac.sh` | Local Mac `.app` (`TempleAccounts.app`) |
+| `TempleAccounts.spec` | Mac onedir bundle |
+| `.github/workflows/build-windows.yml` | Job **Build apps** — push `main` → tag `latest` |
+| `.github/workflows/release.yml` | Job **Release versioned apps** — tag `release/x.y.z` |
+
+**Stack:** one Python file + vanilla web. Python **stdlib HTTP**. Dependencies: `openpyxl` and `pyinstaller` only (`requirements.txt`).
+
+Python **3.9** on the author’s Mac: keep `from __future__ import annotations`. Put `global NAME` at the **top** of any function that assigns a module global.
+
+`data/` lives next to the exe / next to `TempleAccounts.app` (parent of the `.app` bundle), or next to `app.py` in dev. If that folder is not writable on Mac, use `~/Library/Application Support/TempleAccounts`.
+
+JSON is the source of truth. Excel is a live working copy.
+
+1. First run: **Create new** (empty pooja and expense lists; opening cash/bank 0; temple name blank) or **Use existing** (user workbook).
+2. Existing file is loaded into `data/operating.xlsx` (live). That opened file is the source; there is no separate original to restore.
+3. Every UI save writes `data/state.json`, then debounces a rewrite of `operating.xlsx`.
+4. Window focus calls `POST /api/reload-excel`. If Excel is newer than our last write, parse it back into JSON (user may have edited in Excel). If Excel has the file open, write fails — banner: close Excel, then Save.
+5. **Export** builds a **new** xlsx from current JSON. It must not overwrite operating.
+
+Seeded masters are empty. Opening cash/bank start at 0. Header **From / To** is a view/export filter (`settings.dateFrom` / `dateTo`); it does not delete rows.
+
+---
+
+## Licensing (offline Ed25519)
+
+The app verifies a signed licence key fully offline (`verify_licence()` in `app.py`, `cryptography` package). It holds only **public** keys: `config/licence_keys.json` = `{"keys": {"<kid>": "<base64 raw 32-byte Ed25519 public key>"}}`, bundled by PyInstaller (`--add-data config`). Entries starting with `REPLACE` are placeholders; the app then says "Licence keys are not configured in this build." Several kids may coexist (rotation: add a new entry, keep the old one).
+
+- **Device ID** = full 64-hex SHA-256 of `"temple-accounts|" + raw machine id` (Windows `MachineGuid`, macOS `IOPlatformUUID`, Linux `/etc/machine-id` for dev/tests). `python3 app.py --device-id` prints it.
+- **Key** = `"VBL1-" + base64url(payload) + "." + base64url(signature)`, no padding. Payload = compact JSON, sorted keys: `dev, iat, kid, lic, prod="temple-accounts", v=1, ver=<app major>`. Signature = Ed25519 over `b"vb-licence/v1\n" + payload_bytes`. A `.lic` file holds the same text.
+- **Checks, in order**: format, kid, signature, product, version (major), device, `iat` not in the future (5 min skew). Errors are English only.
+- The website signs keys with a private key that exists only on the server. **This repo never holds a private key or shared secret.** Do not add one, and do not write a key generator here (tests create a throwaway keypair in `tests/licence_helpers.py`).
+- `license.json` in the data folder stores the key; it is re-verified on every launch and API call, so a copied file fails on another computer. All APIs except `/api/bootstrap`, `/api/activate`, `/api/quit` return 403 until valid.
+- Moving to a new major version needs new keys (`ver`). Rotating keys: add the new kid and public key to the config.
+- Tests: `python -m pytest tests -q` (run in CI before building).
+
+**Temple Expert agent** (answers questions about features, rules, licensing, packaging and pricing from these docs): `.claude/agents/temple-expert.md`, `.cursor/agents/temple-expert.md`. Keep its quick facts in sync when the rules above change.
+
+When bumping a release:
+
+1. Change `VERSION` and the `APP_VERSION = "..."` string in `app.py` so they match (e.g. `1.1.0`).
+2. Commit, push `main` (ships unversioned `latest`: `TempleAccounts.exe` + `TempleAccounts.app.zip`).
+3. Tag `release/1.1.0` (**must match `VERSION`**) and push the tag (ships `TempleAccounts-1.1.0.exe` + `TempleAccounts-1.1.0.app.zip`). Re-releasing an existing tag means force-moving it; the repo's push policy may refuse that, in which case delete the tag on GitHub first.
+4. Only a change of the **major** number invalidates existing keys.
+
+---
+
+## Product rules
+
+**Tabs:** Poojas, Expense items, Orders, Expenses, Pivots.
+
+- Pooja **names** unique. Expense item **names** unique.
+- Booking uniqueness is by **pooja + overlapping period**, not by name of devotee. `frequency === "one"` or `duplicatesAllowed` skips the clash check. Period: one/day = that date; month = that calendar month; year = that year; duration = start–end. Clash rows get `.row-bad`; whole-state save is blocked until fixed.
+- Order **name** and **nakshathra** are optional. An order needs date, pooja and payment. Expenses: if the user started one (person/remarks) it must have date, item, person, remarks.
+- **Duplicate** (copy icon, right of each Orders / Expenses row) inserts a copy directly below with a new id (and a new receipt number on save).
+- No Save button. Autosave debounce ~400ms once mandatory fields are filled; `#save-status` shows ✓ Saved.
+- Order amount is always copied from the pooja price and is read-only. Changing the pooja (or its price) updates those orders. Expense amount is read-only when the item is not variable, and copied from the master when chosen.
+- Payment: **Cash** is cash; anything else (Bank, UPI, Cheque) is bank for opening/closing boxes.
+- Date range filters Orders, Expenses, Pivots, and **Export** only. `state.json` and `operating.xlsx` keep every order and expense. Export writes a new workbook with in-range rows and opening rolled to From.
+- Pivots list **every month** from From through the last order/expense in the period (months with no entries still appear), and **every pooja / expense item** (zero rows included). Opening cash/bank sit on top of each pivot; income, expenses, closing cash/bank sit below the tables.
+- **Daily pivot** (Pivots → Daily, the first button; Monthly stays the default view): pick a day (combo of days in the period that have orders or expenses, newest by default; ‹ › step between them; type `2026-10-14` or `14/10` to jump) and see every order (receipt, pooja, period, name, nakshathra, payment, amount) and every expense (item, person, remarks, payment, amount) of that day, with opening cash/bank on top (`openingAt(day)`, honours `periodOpenings`) and income, expenses, closing cash/bank below. Pooja/expense filters narrow the rows and the Income/Expenses boxes; closing cash/bank always cover the whole day. The Excel equivalent is the `Pivots` sheet (see below).
+- Frequency values (`one`, `day`, `month`, `year`, `duration`) are **never translated**. Pooja/expense names, devotee/person names and nakshathra translate both ways (Malayalam typed → English stored/shown; English typed → Malayalam shown).
+- **Orders / Expenses views** (Daily · Monthly · Yearly switch, Daily default): only the chosen day/month/period is rendered (chunked, 100 rows, "Show more"), so saves stay fast. **+ Add** works in Daily only and stamps the working day on every date field; it is disabled with a hint in Monthly/Yearly. Pooja / expense-item lists are always sorted alphabetically by English name (client `sortMasters`, server `normalize_state`).
+- **Combine Data** (header button, `POST /api/combine`): confirmation with a red "not reversible" line, saves current state, takes `backups/before-combine_<ts>.json/.xlsx`, then merges another Temple workbook. Refuses (listing EVERY failed check) unless From, To, Books start, effective opening cash/bank at From, `periodOpenings`, pooja frequency/price and booking clashes all agree. Masters match by lower-cased English name; clashing receipt numbers are reassigned.
+- **Export** shows a full-screen busy loader and flushes unsaved edits first; the same shield covers Combine. **Malayalam keyboard** (ക button) types into the last-focused text field so a wrong transliteration can be fixed; the fix is stored in `nameMl` / `personMl` (Orders/Expenses sheets carry those last columns).
+- Names are free text and may be numbers: always coerce with `S()` (client) / `as_str()` (server). Saves are serialized with an `editSeq` guard; the PUT reply is lean (receipts + masters only).
+- Excel is written by a raw-XML writer (`XBook`/`XSheet`, no openpyxl for writing). Excel sheets: `Settings`, `Poojas`, `ExpenseItems`, `Orders`, `Expenses` (editable; Orders/Expenses are Excel Tables with helper columns Year, Month, Weekday, FinancialYear, CashOrBank, Count that import ignores), `Transactions` (one row per order/expense) and `Pivots` (three native PivotTables: Orders, Expenses, Day book; rows Year > Month > Date, filters for pooja/item, cash-or-bank, financial year, weekday). Raw-XML pivot cache, `refreshOnLoad`, no cached records; checked in LibreOffice and openpyxl, not in desktop Excel. Import ignores Transactions and Pivots.
+- Header opening cash/bank and pivot opening boxes are the position at **From** (prior activity, plus any opening set for that duration). Yearly pivot is that date range, not a financial year.
+- **Start form** (`#start-screen`) appears after **Create new**, **Use existing Excel** and header **Open**. It asks for temple name, From, To, opening cash and opening bank (prefilled from the workbook when one was opened). **Continue** stores them (books start = From, `periodOpenings` reset) and opens the app.
+- **Open / Use existing Excel** reads Settings (temple name, opening cash, opening bank, start/end date; common label variants such as "Temple Name", "Opening Cash", "Start Date" are accepted; a missing start date falls back to the earliest order/expense). Everything, pivots included, is rebuilt from those values. A locked opening cash/bank can be changed by **double-clicking** it; the new value is stored for the From date.
+- For each duration (From date), opening cash and bank can be set while they are still 0; a non-zero value (**including negative**) locks that field for that start date (`settings.periodOpenings`).
+- Language (`settings.language`: `en` | `ml`) is the header combo. UI chrome uses `data-i18n` (English). Pooja and expense item **English** lives in `name` (canonical, uniqueness). **Malayalam** lives in `nameMl`. Devotee/person names and the temple name are stored in Latin; Malayalam is a display conversion; switching back to English romanizes any Malayalam text.
+- **Temple name:** double-click `#temple-title` to edit (`settings.templeName`). No dedicated text field.
+- Header is one compact top-aligned row: title, language, cash, bank, From, To, export **icon**, **Open**, quit **×**. No Backup. No Restore.
+
+---
+
+## UI conventions
+
+- Searchable **combo**, not native `<select>`, everywhere a list is chosen (frequency, pooja, nakshathra, payment, expense item, pivot filters).
+- One global list: `.combo-list` appended to `document.body`, `position: fixed`, `z-index: 5000`.
+- Pivot filters are `div.combo-host`. Current values live in the JS `filters` object (`month`, `pooja`, `expense`, `year`, `yearPooja`, `yearExpense`). Language is `state.settings.language` via `#flt-lang`. Do not read `$("flt-year").value` or `$("flt-lang").value`.
+- `combo()`: type to filter, click an option (portal list on `body`, pick on pointerup), Enter/Escape, blur snaps to a unique match. Do not fire `onChange` unless the id changed, and defer it so a table rerender does not swallow the click. After a pick, show the **chosen** id. Live Excel rewrite/reload must not snap the selection back; that only happens on explicit import. Keep in-progress row objects across rerenders (`mergeById`).
+- Single **browser tab**: `BroadcastChannel("temple-accounts")`. Second tab shows the lock overlay. Single **process**: bind `127.0.0.1:8765`; if bound, just reopen the URL.
+- If you change UI, exercise it in the browser (open, type, pick, move to another field, switch tabs). A screenshot is not enough. Bump `?v=` on `app.js` / `styles.css` when those files change.
+
+---
+
+## Packaging and releases
+
+- **Windows:** PyInstaller `--onefile --noconsole`. `--add-data "web;web"`. App version is the `APP_VERSION` string in `app.py` (keep identical to `VERSION`). Do not pass `--name` with dots (`1.0.0`); build `TempleAccounts.exe` then rename for a versioned release.
+- **Mac:** `--onedir --windowed` `.app`. **Never** onefile+windowed (exits immediately). Ad-hoc `codesign --sign -` only — there is **no Apple Developer account**. Local ship is the `.app` only (no zip, no helper `.command`). First launch may need right-click → Open because of Gatekeeper.
+- Frozen Mac `print()` crashes if stdout is None — `configure_stdio()` must run before any print, logging to `temple.log` beside the app.
+- `app_dir()`: inside `.app/Contents/MacOS/` return the folder that **contains** the `.app`.
+- Set `NSSupportsAutomaticTermination` and `NSSupportsSuddenTermination` to false. On Mac, open **Google Chrome** when it is installed.
+
+Two GitHub Actions (do not merge them):
+
+| Trigger | Workflow | Artifacts |
+|---------|----------|-----------|
+| Push `main` | **Build apps** (`build-windows.yml`) | `TempleAccounts.exe`, `TempleAccounts.app.zip` on tag `latest` |
+| Tag `release/x.y.z` matching `VERSION` | **Release versioned apps** (`release.yml`) | `TempleAccounts-x.y.z.exe`, `TempleAccounts-x.y.z.app.zip` |
+
+GitHub Releases can only attach files, so the Mac job zips the `.app` with `ditto -c -k --keepParent` (do not upload a raw `.app` folder as an artifact). Local Mac build must not zip. The download is a zip that contains the `.app`.
+
+- Latest Windows: https://github.com/vishnubalachandran596/Temple/releases/latest/download/TempleAccounts.exe
+- Latest Mac: https://github.com/vishnubalachandran596/Temple/releases/latest/download/TempleAccounts.app.zip
+
+---
+
+## How to run and verify
+
+```
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python3 app.py
+```
+
+Local Windows (Git Bash): `./build.sh`  
+Local Mac: `./build-mac.sh` (writes `dist/TempleAccounts.app`)
