@@ -524,7 +524,7 @@ LICENCE_PRODUCT = "temple-accounts"
 LICENCE_PREFIX = "VBL1-"
 LICENCE_DOMAIN = b"vb-licence/v1\n"
 LICENCE_CLOCK_SKEW = timedelta(minutes=5)
-BUY_URL = "https://www.vishnubalachandran.com/buy/temple-accounts"
+BUY_URL = "https://www.vishnubalachandran.com/software/temple-accounts-billing"
 
 _raw_id_cache: str | None = None
 _licence_keys_cache: dict | None = None
