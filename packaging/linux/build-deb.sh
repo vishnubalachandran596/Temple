@@ -12,6 +12,10 @@ mkdir -p "$PKG/DEBIAN" "$PKG/usr/lib/temple-accounts" "$PKG/usr/bin" "$PKG/usr/s
 
 cp app.py VERSION "$PKG/usr/lib/temple-accounts/"
 cp -r web config "$PKG/usr/lib/temple-accounts/"
+# Bundle a modern pywebview (pure Python) so old distros with an ancient python3-webview still work.
+# It only needs the system GTK3 + WebKit2GTK libraries (python3-gi), which every supported distro has.
+python3 -m venv "$ROOT/venv"
+"$ROOT/venv/bin/pip" install --quiet --no-compile --target "$PKG/usr/lib/temple-accounts/vendor" "pywebview>=5.3,<7"
 find "$PKG" -name __pycache__ -prune -exec rm -rf {} +
 
 cat > "$PKG/usr/bin/temple-accounts" <<'SH'
@@ -49,7 +53,7 @@ Version: $VER
 Section: misc
 Priority: optional
 Architecture: all
-Depends: python3 (>= 3.9), python3-openpyxl, python3-cryptography, python3-webview, gir1.2-webkit2-4.1 | gir1.2-webkit2-4.0
+Depends: python3 (>= 3.9), python3-openpyxl, python3-cryptography, python3-gi, gir1.2-gtk-3.0, gir1.2-webkit2-4.1 | gir1.2-webkit2-4.0
 Maintainer: Vishnu Balachandran <vishnubalachandran596@gmail.com>
 Description: Temple accounts: poojas, expenses, day book and pivots
  Offline accounts app for temples. Opens in its own window;

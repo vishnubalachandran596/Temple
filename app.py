@@ -2848,10 +2848,18 @@ def _focus_window():
         pass
 
 
+def _use_bundled_webview() -> None:
+    """The Linux .deb ships its own pywebview in ./vendor: prefer it over an old distro package."""
+    vendor = Path(__file__).resolve().parent / "vendor"
+    if vendor.is_dir() and str(vendor) not in sys.path:
+        sys.path.insert(0, str(vendor))
+
+
 def native_window_wanted() -> bool:
     """App-window mode needs pywebview. TEMPLE_BROWSER=1 / TEMPLE_NO_BROWSER=1 keep the old browser behaviour."""
     if os.environ.get("TEMPLE_NO_BROWSER") == "1" or os.environ.get("TEMPLE_BROWSER") == "1":
         return False
+    _use_bundled_webview()
     if getattr(sys, "frozen", False) or Path(__file__).resolve().parent == Path("/usr/lib/temple-accounts"):
         return True  # installed builds always use the window (no browser fallback)
     try:
@@ -2921,8 +2929,9 @@ def run_native_window() -> bool:
                     write_operating_excel()
             except Exception:
                 pass
-        _window.events.closing += _closing
-        _window.events.closed += lambda *a: _shutdown()
+        ev = getattr(_window, "events", None) or _window
+        ev.closing += _closing
+        ev.closed += lambda *a: _shutdown()
         kw = {}
         if sys.platform == "win32":
             kw["gui"] = "edgechromium"  # never fall back to the old Internet Explorer engine
@@ -2974,7 +2983,7 @@ def main():
         show_fatal(
             "Temple Accounts could not open its window.\n\n"
             "Windows: install the free Microsoft Edge WebView2 Runtime (https://go.microsoft.com/fwlink/p/?LinkId=2124703).\n"
-            "Linux: sudo apt install python3-webview gir1.2-webkit2-4.1\n\n"
+            "Linux: sudo apt install python3-gi gir1.2-webkit2-4.1\n\n"
             "Details are in temple.log.")
         _shutdown()
         return

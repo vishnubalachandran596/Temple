@@ -89,6 +89,7 @@ jobs:
           python-version: "3.12"
       - name: Install and build
         run: |
+          set -x
           chmod +x build-mac.sh
           ./build-mac.sh
           test -d dist/TempleAccounts.app
