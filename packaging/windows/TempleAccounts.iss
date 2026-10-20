@@ -1,5 +1,6 @@
 ; Inno Setup script: wraps the PyInstaller onedir folder into one TempleAccounts-Setup.exe.
 ; Build: ISCC /DAppVersion=1.0.0 /DSourceDir=dist\TempleAccounts /DOutName=TempleAccounts-Setup packaging\windows\TempleAccounts.iss
+; Same AppId as every earlier build, so running this over an installed copy upgrades it in place (no second copy).
 ; Installs to Program Files (read-only), so the app keeps its data in Documents\Temple Accounts, same as the Store build.
 #ifndef AppVersion
   #define AppVersion "1.0.0"
@@ -30,6 +31,15 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 WizardStyle=modern
 CloseApplications=yes
+CloseApplicationsFilter=TempleAccounts.exe
+RestartApplications=no
+UsePreviousAppDir=yes
+UsePreviousTasks=yes
+
+[InstallDelete]
+; Installing over an older version replaces it: clear the old runtime first so no stale files remain.
+; The user's books live in Documents\Temple Accounts, never here, so they are untouched.
+Type: filesandordirs; Name: "{app}\_internal"
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion

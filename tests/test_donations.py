@@ -1,0 +1,75 @@
+"""Donations: any amount, name / nakshathra optional, counted in balances, receipts and Excel."""
+import io
+import zipfile
+
+from licence_helpers import Signer, load_app
+
+
+def books(app):
+    st = app.seed_state()
+    st["poojas"] = [{"id": "p1", "name": "Archana", "price": 30, "frequency": "day",
+                     "variable": False, "duplicatesAllowed": True}]
+    st["settings"].update(dateFrom="2026-04-01", dateTo="2027-03-31", fyStart="2026-04-01",
+                          openingCash=100, openingBank=1000)
+    st["orders"] = [{"id": "o1", "date": "2026-10-01", "poojaId": "p1", "amount": 30, "paymentMode": "Cash"}]
+    st["donations"] = [
+        {"id": "d1", "date": "2026-10-02", "amount": 500, "paymentMode": "UPI"},
+        {"id": "d2", "date": "2026-10-03", "amount": 75.5, "paymentMode": "Cash", "name": "Meera",
+         "nakshathra": "Rohini", "remarks": "lamp"},
+    ]
+    return app.normalize_state(st)
+
+
+def test_name_and_nakshathra_are_optional():
+    app, _ = load_app(Signer())
+    st = books(app)
+    assert app.validate_orders(st) is None
+    assert st["donations"][0]["name"] == "" and st["donations"][0]["nakshathra"] == ""
+
+
+def test_donation_needs_a_date():
+    app, _ = load_app(Signer())
+    st = books(app)
+    st["donations"][0]["date"] = ""
+    assert "donation" in app.validate_orders(st).lower()
+
+
+def test_balances_include_donations_by_channel():
+    app, _ = load_app(Signer())
+    st = books(app)
+    box = app.period_boxes(st)
+    assert box["income"] == 30 + 500 + 75.5
+    assert box["closingCash"] == 100 + 30 + 75.5      # cash orders + cash donation
+    assert box["closingBank"] == 1000 + 500            # UPI donation is a bank channel
+    cash, bank = app.opening_at(st, "2026-10-04")
+    assert (cash, bank) == (205.5, 1500)
+
+
+def test_receipts_share_one_series():
+    app, _ = load_app(Signer())
+    st = books(app)
+    app.assign_receipts(st)
+    nos = [st["orders"][0]["receiptNo"]] + [d["receiptNo"] for d in st["donations"]]
+    assert sorted(nos) == [1, 2, 3] and st["settings"]["nextReceipt"] == 4
+
+
+def test_excel_roundtrip_and_pivot_source(tmp_path):
+    app, _ = load_app(Signer())
+    st = books(app)
+    app.assign_receipts(st)
+    data = app.save_xlsx_bytes(app.build_workbook(st), "en")
+    names = zipfile.ZipFile(io.BytesIO(data)).namelist()
+    assert any(n.startswith("xl/pivotTables/") for n in names)
+    f = tmp_path / "b.xlsx"
+    f.write_bytes(data)
+    back = app.parse_workbook(f)
+    assert [(d["amount"], d["paymentMode"], d["name"]) for d in back["donations"]] == [(500.0, "UPI", ""), (75.5, "Cash", "Meera")]
+    assert app.period_boxes(back)["income"] == app.period_boxes(st)["income"]
+
+
+def test_combine_adds_donations_with_new_ids():
+    app, _ = load_app(Signer())
+    st = books(app)
+    merged, summary = app.merge_states(st, books(app))
+    assert summary["donations"] == 2 and len(merged["donations"]) == 4
+    assert len({d["id"] for d in merged["donations"]}) == 4

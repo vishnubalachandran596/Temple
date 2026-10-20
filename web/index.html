@@ -163,6 +163,7 @@
       <button type="button" class="tab on" data-tab="poojas" data-i18n="tabPoojas">Poojas</button>
       <button type="button" class="tab" data-tab="items" data-i18n="tabItems">Expense items</button>
       <button type="button" class="tab" data-tab="orders" data-i18n="tabOrders">Orders</button>
+      <button type="button" class="tab" data-tab="donations" data-i18n="tabDonations">Donations</button>
       <button type="button" class="tab" data-tab="expenses" data-i18n="tabExpenses">Expenses</button>
       <button type="button" class="tab" data-tab="pivots" data-i18n="tabPivots">Pivots</button>
     </nav>
@@ -241,6 +242,39 @@
         </table>
       </div>
       <div class="more-row hidden" id="order-more"><button type="button" class="btn" id="order-more-btn"></button></div>
+    </section>
+
+    <section id="tab-donations" class="panel">
+      <div class="panel-head">
+        <h2 data-i18n="tabDonations">Donations</h2>
+        <div class="pivot-switch scope-switch" id="donation-switch">
+          <button type="button" class="btn primary" data-view="daily" data-i18n="daily">Daily</button>
+          <button type="button" class="btn" data-view="monthly" data-i18n="monthly">Monthly</button>
+          <button type="button" class="btn" data-view="yearly" data-i18n="yearly">Yearly</button>
+        </div>
+        <div class="scope" id="donation-scope"></div>
+        <span class="muted scope-sum" id="donation-summary"></span>
+        <button type="button" class="btn primary" id="add-donation" data-i18n="addDonation">+ Add donation</button>
+      </div>
+      <p class="muted scope-hint hidden" id="donation-hint" data-i18n="addDailyOnly">Adding entries is only available in the Daily view.</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th data-i18n="colDate">Date</th>
+              <th data-i18n="colAmount">Amount</th>
+              <th data-i18n="colName">Name</th>
+              <th data-i18n="colNakshathra">Nakshathra</th>
+              <th data-i18n="colPayment">Payment</th>
+              <th data-i18n="colRef">Ref (optional)</th>
+              <th data-i18n="colRemarks">Remarks</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="donation-body"></tbody>
+        </table>
+      </div>
+      <div class="more-row hidden" id="donation-more"><button type="button" class="btn" id="donation-more-btn"></button></div>
     </section>
 
     <section id="tab-expenses" class="panel">
@@ -385,6 +419,6 @@
       </div>
     </section>
   </div>
-  <script src="/app.js?v=111"></script>
+  <script src="/app.js?v=112"></script>
 </body>
 </html>

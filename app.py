@@ -97,8 +97,8 @@ NAKSH_ML = {
     "Pooruruttathi": "പൂരുരുട്ടാതി", "Uthrattathi": "ഉത്രട്ടാതി", "Revathi": "രേവതി",
 }
 XL_ML = {
-    "AUTO-GENERATED. Do not edit this sheet. Edit Settings, Poojas, ExpenseItems, Orders, Expenses only.":
-        "തനിയെ തയ്യാറാക്കിയ ഷീറ്റ്. ഇത് തിരുത്തരുത്. തിരുത്തേണ്ടത്: Settings, Poojas, ExpenseItems, Orders, Expenses.",
+    "AUTO-GENERATED. Do not edit this sheet. Edit Settings, Poojas, ExpenseItems, Orders, Donations, Expenses only.":
+        "തനിയെ തയ്യാറാക്കിയ ഷീറ്റ്. ഇത് തിരുത്തരുത്. തിരുത്തേണ്ടത്: Settings, Poojas, ExpenseItems, Orders, Donations, Expenses.",
     "Pooja": "പൂജ", "Expense": "ചെലവ്", "Total": "ആകെ", "Count": "എണ്ണം",
     "Date": "തീയതി", "Particulars": "വിവരം", "Cash In": "പണം വരവ്", "Cash Out": "പണം ചെലവ്",
     "Bank In": "ബാങ്ക് വരവ്", "Bank Out": "ബാങ്ക് ചെലവ്", "Cash Bal": "പണം ശേഷം",
@@ -442,7 +442,7 @@ def fill_item_ml(item: dict) -> None:
     item["nameMl"] = ml
     item.pop("nameEn", None)
 
-EDITABLE_SHEETS = {"Settings", "Poojas", "ExpenseItems", "Orders", "Expenses"}
+EDITABLE_SHEETS = {"Settings", "Poojas", "ExpenseItems", "Orders", "Donations", "Expenses"}
 
 _state_lock = threading.RLock()
 _excel_timer = None
@@ -805,6 +805,7 @@ def seed_state() -> dict:
         "poojas": [],
         "expenseItems": [],
         "orders": [],
+        "donations": [],
         "expenses": [],
         "updatedAt": now_iso(),
     }
@@ -838,10 +839,12 @@ def normalize_state(raw: dict) -> dict:
         s["expenseItems"] = raw["expenseItems"]
     s["orders"] = raw.get("orders") if raw.get("orders") is not None else []
     s["expenses"] = raw.get("expenses") if raw.get("expenses") is not None else []
+    s["donations"] = raw.get("donations") if raw.get("donations") is not None else []
     s["poojas"] = [p for p in s["poojas"] if isinstance(p, dict)]
     s["expenseItems"] = [e for e in s["expenseItems"] if isinstance(e, dict)]
     s["orders"] = [o for o in s["orders"] if isinstance(o, dict)]
     s["expenses"] = [e for e in s["expenses"] if isinstance(e, dict)]
+    s["donations"] = [d for d in s["donations"] if isinstance(d, dict)]
     for p in s["poojas"]:
         p["id"] = as_str(p.get("id")) or new_id()
         fill_item_ml(p)
@@ -875,6 +878,20 @@ def normalize_state(raw: dict) -> dict:
         o["nakshathra"] = as_str(o.get("nakshathra"))
         o["name"] = person_stored(o.get("name"))
         o["nameMl"] = as_str(o.get("nameMl"))
+    for d in s["donations"]:
+        d["id"] = as_str(d.get("id")) or new_id()
+        d["amount"] = as_float(d.get("amount"))
+        d["date"] = as_str(d.get("date"))
+        d["refNumber"] = as_str(d.get("refNumber"))
+        try:
+            d["receiptNo"] = int(as_float(d.get("receiptNo")))
+        except (TypeError, ValueError, OverflowError):
+            d["receiptNo"] = 0
+        d["paymentMode"] = as_str(d.get("paymentMode")) or "Cash"
+        d["nakshathra"] = as_str(d.get("nakshathra"))
+        d["name"] = person_stored(d.get("name"))
+        d["nameMl"] = as_str(d.get("nameMl"))
+        d["remarks"] = as_str(d.get("remarks"))
     for e in s["expenses"]:
         e["id"] = as_str(e.get("id")) or new_id()
         e["amount"] = as_float(e.get("amount"))
@@ -1115,6 +1132,9 @@ def validate_orders(state: dict) -> str | None:
                 pname = item_label(pooja, lang_of(state)) if pooja else "Pooja"
                 return (f"{pname} is already booked for that period by "
                         f"{person_label(clash.get('name'), lang_of(state)) or 'another devotee'}.")
+    for d in state["donations"]:
+        if not (d.get("date") and d.get("paymentMode")):
+            return "Each donation needs date and payment mode."
     for e in state["expenses"]:
         has_any = e.get("person") or e.get("remarks")
         complete = e.get("date") and e.get("itemId") and e.get("person") and e.get("remarks")
@@ -1135,14 +1155,20 @@ def validate_orders(state: dict) -> str | None:
     return None
 
 
+def income_rows(state: dict) -> list:
+    """Everything that brings money in: pooja orders and donations."""
+    return list(state["orders"]) + list(state.get("donations") or [])
+
+
 def assign_receipts(state: dict):
     n = int(state["settings"].get("nextReceipt") or 1)
-    for o in state["orders"]:
+    rows = income_rows(state)
+    for o in rows:
         if not o.get("receiptNo"):
             o["receiptNo"] = n
             n += 1
-    if state["orders"]:
-        n = max(n, max(int(o.get("receiptNo") or 0) for o in state["orders"]) + 1)
+    if rows:
+        n = max(n, max(int(o.get("receiptNo") or 0) for o in rows) + 1)
     state["settings"]["nextReceipt"] = n
 
 
@@ -1152,7 +1178,7 @@ def is_bank_mode(mode: str) -> bool:
 
 def months_in_data(state: dict) -> list[str]:
     keys = set()
-    for o in state["orders"]:
+    for o in income_rows(state):
         if o.get("date"):
             keys.add(o["date"][:7])
     for e in state["expenses"]:
@@ -1168,7 +1194,7 @@ def months_in_data(state: dict) -> list[str]:
 def years_in_data(state: dict) -> list[str]:
     fy_start = state["settings"].get("fyStart") or default_date_from()
     years = {fy_of(fy_start, fy_start)}
-    for o in state["orders"]:
+    for o in income_rows(state):
         if o.get("date") and len(o["date"]) >= 7:
             years.add(fy_of(o["date"], fy_start))
     for e in state["expenses"]:
@@ -1180,7 +1206,7 @@ def years_in_data(state: dict) -> list[str]:
 def month_flow(state: dict, ym: str) -> tuple[float, float, float, float, float, float]:
     cash_in = cash_out = bank_in = bank_out = 0.0
     income = expense = 0.0
-    for o in state["orders"]:
+    for o in income_rows(state):
         if (o.get("date") or "")[:7] != ym:
             continue
         amt = float(o.get("amount") or 0)
@@ -1227,7 +1253,7 @@ def books_start(settings: dict | None) -> str:
 def apply_flow(state: dict, cash: float, bank: float, d_from: str, d_to: str) -> tuple[float, float]:
     if not d_from or not d_to or d_from >= d_to:
         return cash, bank
-    for o in state["orders"]:
+    for o in income_rows(state):
         d = (o.get("date") or "")[:10]
         if len(d) < 10 or d < d_from or d >= d_to:
             continue
@@ -1273,7 +1299,7 @@ def month_flow_in_period(state: dict, ym: str) -> tuple[float, float, float, flo
     cash_in = cash_out = bank_in = bank_out = 0.0
     income = expense = 0.0
     st = state["settings"]
-    for o in state["orders"]:
+    for o in income_rows(state):
         d = (o.get("date") or "")[:10]
         if len(d) < 10 or d[:7] != ym or not in_period(d, st):
             continue
@@ -1309,7 +1335,7 @@ def months_in_period(state: dict) -> list[str]:
     """Every month from From through the last order/expense in the period (no gaps)."""
     df, dt = period_dates(state["settings"])
     last = df[:7]
-    for rows in (state["orders"], state["expenses"]):
+    for rows in (income_rows(state), state["expenses"]):
         for r in rows:
             d = (r.get("date") or "")[:10]
             if len(d) >= 10 and in_period(d, state["settings"]) and d[:7] > last:
@@ -1322,7 +1348,7 @@ def period_boxes(state: dict) -> dict:
     c, b = opening_at(state, df)
     cash_in = cash_out = bank_in = bank_out = income = expense = 0.0
     st = state["settings"]
-    for o in state["orders"]:
+    for o in income_rows(state):
         if not in_period(o.get("date"), st):
             continue
         amt = float(o.get("amount") or 0)
@@ -1943,10 +1969,11 @@ def build_workbook(state: dict, for_export: bool = False) -> "XBook":
     s_bold_gold_m = st("box", "gold", True, "money")
     s_bold_green_m = st("box", "green", True, "money")
     gold_fill = st(fill="gold", border=True)
-    note_gen = xl("AUTO-GENERATED. Do not edit this sheet. Edit Settings, Poojas, ExpenseItems, Orders, Expenses only.", lang)
+    note_gen = xl("AUTO-GENERATED. Do not edit this sheet. Edit Settings, Poojas, ExpenseItems, Orders, Donations, Expenses only.", lang)
 
     poojas, items = state["poojas"], state["expenseItems"]
     orders, expenses = state["orders"], state["expenses"]
+    donations = state.get("donations") or []
     pooja_by_id = {p["id"]: p for p in poojas}
     pooja_name = {p["id"]: item_label(p, lang) for p in poojas}
     item_name = {e["id"]: item_label(e, lang) for e in items}
@@ -1999,6 +2026,7 @@ def build_workbook(state: dict, for_export: bool = False) -> "XBook":
 
     sorted_orders = sorted(orders, key=lambda x: (x.get("date") or "", x.get("receiptNo") or 0))
     sorted_expenses = sorted(expenses, key=lambda x: x.get("date") or "")
+    sorted_donations = sorted(donations, key=lambda x: (x.get("date") or "", x.get("receiptNo") or 0))
     fy_start = state["settings"].get("fyStart") or "2026-04-01"
     weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
     day_cache: dict = {}
@@ -2035,6 +2063,23 @@ def build_workbook(state: dict, for_export: bool = False) -> "XBook":
     sh.table = ("OrdersData", "A1:%s%d" % (col_letter(len(o_head)), 1 + max(len(o_rows), 1)), o_head)
     sh.autofilter = ""
 
+    d_head = ["id", "date", "receiptNo", "amount", "name", "nakshathra", "paymentMode", "refNumber", "remarks",
+              "nameMl", "Year", "Month", "Weekday", "FinancialYear", "CashOrBank", "Count"]
+    d_rows = []
+    for dn in sorted_donations:
+        d = dn.get("date") or ""
+        y, ym, wd, fy = day_parts(d)
+        d_rows.append([dn.get("id"), d, dn.get("receiptNo"), dn.get("amount"),
+                       person_view(dn.get("name"), dn.get("nameMl"), lang),
+                       vocab_label(dn.get("nakshathra") or "", NAKSH_ML, lang),
+                       vocab_label(dn.get("paymentMode") or "Cash", PAY_ML, lang), dn.get("refNumber"),
+                       dn.get("remarks"), dn.get("nameMl") or "", y, ym, wd, fy,
+                       "Bank" if is_bank_mode(dn.get("paymentMode")) else "Cash", 1])
+    sh = bk.sheet("Donations")
+    table(sh, d_head, d_rows)
+    sh.table = ("DonationsData", "A1:%s%d" % (col_letter(len(d_head)), 1 + max(len(d_rows), 1)), d_head)
+    sh.autofilter = ""
+
     e_head = ["id", "date", "itemId", "itemName", "amount", "person", "remarks", "paymentMode", "personMl",
               "Year", "Month", "Weekday", "FinancialYear", "CashOrBank", "Count"]
     e_rows = []
@@ -2060,6 +2105,12 @@ def build_workbook(state: dict, for_export: bool = False) -> "XBook":
         amt = float(o.get("amount") or 0)
         t_rows.append([d, y, ym, wd, fy, "Income", "Bank" if is_bank_mode(o.get("paymentMode")) else "Cash",
                        pooja_name.get(o.get("poojaId"), ""), amt, 0, amt])
+    for dn in sorted_donations:
+        d = dn.get("date") or ""
+        y, ym, wd, fy = day_parts(d)
+        amt = float(dn.get("amount") or 0)
+        t_rows.append([d, y, ym, wd, fy, "Income", "Bank" if is_bank_mode(dn.get("paymentMode")) else "Cash",
+                       "Donation", amt, 0, amt])
     for e in sorted_expenses:
         d = e.get("date") or ""
         y, ym, wd, fy = day_parts(d)
@@ -2081,7 +2132,7 @@ def build_workbook(state: dict, for_export: bool = False) -> "XBook":
     sh.row(2, [xl("Opening cash", lang), oc, xl("Opening bank", lang), ob],
            styles=[st("box"), st("box", fmt="money"), st("box"), st("box", fmt="money")])
     for c, w in ((1, 24), (2, 16), (3, 12), (4, 12), (5, 3), (6, 24), (7, 16), (8, 12), (9, 3),
-                 (10, 24), (11, 16), (12, 16), (13, 16)):
+                 (10, 24), (11, 16), (12, 16), (13, 16), (14, 3), (15, 24), (16, 16), (17, 12)):
         sh.widths[c] = w
     hix = lambda heads, name: heads.index(name)
     sh.pivots.append({
@@ -2094,6 +2145,11 @@ def build_workbook(state: dict, for_export: bool = False) -> "XBook":
         "rows": [hix(e_head, "Year"), hix(e_head, "Month"), hix(e_head, "date")],
         "pages": [hix(e_head, "itemName"), hix(e_head, "CashOrBank"), hix(e_head, "FinancialYear")],
         "datas": [(hix(e_head, "amount"), "Expenses", 4), (hix(e_head, "Count"), "Entries", 3)]})
+    sh.pivots.append({
+        "name": "DonationsPivot", "source": "DonationsData", "headers": d_head, "col": 15, "top": 4,
+        "rows": [hix(d_head, "Year"), hix(d_head, "Month"), hix(d_head, "date")],
+        "pages": [hix(d_head, "CashOrBank"), hix(d_head, "FinancialYear")],
+        "datas": [(hix(d_head, "amount"), "Donations", 4), (hix(d_head, "Count"), "Count", 3)]})
     sh.pivots.append({
         "name": "DayBookPivot", "source": "TransactionsData", "headers": t_head, "col": 10, "top": 4,
         "rows": [hix(t_head, "Year"), hix(t_head, "Month"), hix(t_head, "Date")],
@@ -2186,6 +2242,7 @@ def _parse_open_workbook(wb) -> dict:
     state["expenseItems"] = []
     state["orders"] = []
     state["expenses"] = []
+    state["donations"] = []
 
     seen_settings: set[str] = set()
     if "Settings" in names:
@@ -2261,6 +2318,20 @@ def _parse_open_workbook(wb) -> dict:
             "refNumber": as_str(row.get("refNumber")),
             "nameMl": as_str(row.get("nameMl")),
         })
+    if "Donations" in names:
+        for row in sheet_maps(wb["Donations"]):
+            state["donations"].append({
+                "id": as_str(row.get("id")) or new_id(),
+                "date": as_str(row.get("date"))[:10],
+                "receiptNo": int(as_float(row.get("receiptNo") or 0)),
+                "amount": as_float(row.get("amount")),
+                "name": person_stored(as_str(row.get("name"))),
+                "nakshathra": parse_vocab(as_str(row.get("nakshathra")), NAKSH_EN, NAKSHATHRAS + [""], ""),
+                "paymentMode": parse_vocab(as_str(row.get("paymentMode")) or "Cash", PAY_EN, PAYMENT_MODES, "Cash"),
+                "refNumber": as_str(row.get("refNumber")),
+                "remarks": as_str(row.get("remarks")),
+                "nameMl": as_str(row.get("nameMl")),
+            })
     expense_rows = sheet_maps(wb["Expenses"]) if "Expenses" in names else []
     if "Expenses" in names:
         for row in expense_rows:
@@ -2308,7 +2379,7 @@ def _parse_open_workbook(wb) -> dict:
         else:
             dates = sorted(
                 (r.get("date") or "")[:10]
-                for r in state["orders"] + state["expenses"]
+                for r in state["orders"] + state["donations"] + state["expenses"]
                 if len((r.get("date") or "")[:10]) == 10
             )
             if dates:
@@ -2366,6 +2437,7 @@ def state_for_export(state: dict) -> dict:
     out["settings"]["dateFrom"] = df
     out["settings"]["dateTo"] = dt
     out["orders"] = [o for o in state["orders"] if in_period(o.get("date"), state["settings"])]
+    out["donations"] = [d for d in state["donations"] if in_period(d.get("date"), state["settings"])]
     out["expenses"] = [e for e in state["expenses"] if in_period(e.get("date"), state["settings"])]
     return out
 
@@ -2477,7 +2549,7 @@ def merge_states(cur: dict, other: dict):
     """Return (merged copy of cur with other's orders and expenses added, summary)."""
     merged = deepcopy(cur)
     other = deepcopy(other)
-    summary = {"orders": 0, "expenses": 0, "skippedOrders": 0, "skippedExpenses": 0,
+    summary = {"orders": 0, "donations": 0, "expenses": 0, "skippedOrders": 0, "skippedExpenses": 0,
                "newPoojas": 0, "newItems": 0, "renumbered": 0}
 
     def map_masters(mine: list, theirs: list, added_key: str) -> dict:
@@ -2519,6 +2591,21 @@ def merge_states(cur: dict, other: dict):
         merged["orders"].append(o)
         have[o["id"]] = o
         summary["orders"] += 1
+
+    have_d = {d["id"] for d in merged["donations"]}
+    used_d = {int(d.get("receiptNo") or 0) for d in merged["donations"] if d.get("receiptNo")} | used_receipts
+    for d in other["donations"]:
+        if d["id"] in have_d:
+            d["id"] = new_id()
+        rn = int(d.get("receiptNo") or 0)
+        if rn and rn in used_d:
+            d["receiptNo"] = 0
+            summary["renumbered"] += 1
+        elif rn:
+            used_d.add(rn)
+        merged["donations"].append(d)
+        have_d.add(d["id"])
+        summary["donations"] += 1
 
     have_e = {e["id"]: e for e in merged["expenses"]}
     for e in other["expenses"]:
@@ -2641,7 +2728,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": "not set up"}, 400)
         body = self._read_json()
         raw_state = body.get("state") or body
-        fresh = {as_str(o.get("id")) for o in (raw_state.get("orders") or [])
+        fresh = {as_str(o.get("id")) for o in (raw_state.get("orders") or []) + (raw_state.get("donations") or [])
                  if isinstance(o, dict) and not o.get("receiptNo")}
         incoming = normalize_state(raw_state)
         err = validate_orders(incoming)
@@ -2660,7 +2747,7 @@ class Handler(BaseHTTPRequestHandler):
             "settings": incoming["settings"],
             "poojas": incoming["poojas"],
             "expenseItems": incoming["expenseItems"],
-            "receipts": {o["id"]: o["receiptNo"] for o in incoming["orders"] if o["id"] in fresh},
+            "receipts": {o["id"]: o["receiptNo"] for o in income_rows(incoming) if o["id"] in fresh},
         })
 
     def do_POST(self):

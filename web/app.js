@@ -107,6 +107,12 @@
       tabItems: "Expense items",
       tabOrders: "Orders",
       tabExpenses: "Expenses",
+      tabDonations: "Donations",
+      addDonation: "+ Add donation",
+      donationWord: "donations",
+      donationWord1: "donation",
+      donationLabel: "Donation",
+      colOptional: "(optional)",
       tabPivots: "Pivots",
       addPooja: "+ Add pooja",
       addItem: "+ Add item",
@@ -240,6 +246,12 @@
       tabItems: "ചെലവിനങ്ങൾ",
       tabOrders: "വഴിപാടുകൾ",
       tabExpenses: "ചെലവുകൾ",
+      tabDonations: "സംഭാവനകൾ",
+      addDonation: "+ സംഭാവന ചേർക്കുക",
+      donationWord: "സംഭാവനകൾ",
+      donationWord1: "സംഭാവന",
+      donationLabel: "സംഭാവന",
+      colOptional: "(ഐച്ഛികം)",
       tabPivots: "ചുരുക്കക്കണക്ക്",
       addPooja: "+ പൂജ ചേർക്കുക",
       addItem: "+ ഇനം ചേർക്കുക",
@@ -559,6 +571,9 @@
     (state.orders || []).forEach((o) => {
       if (isMlText(o.name)) o.name = storePerson(o.name);
     });
+    (state.donations || []).forEach((d) => {
+      if (isMlText(d.name)) d.name = storePerson(d.name);
+    });
     (state.expenses || []).forEach((e) => {
       if (isMlText(e.person)) e.person = storePerson(e.person);
     });
@@ -633,9 +648,13 @@
     const raw = (state && state.settings && state.settings.periodOpenings) || {};
     return raw && typeof raw === "object" ? raw : {};
   }
+  // Everything that brings money in: pooja orders and donations.
+  function incomeRows() {
+    return [...(state.orders || []), ...(state.donations || [])];
+  }
   function applyFlow(cash, bank, dFrom, dTo) {
     if (!dFrom || !dTo || dFrom >= dTo) return { cash, bank };
-    (state.orders || []).forEach((o) => {
+    incomeRows().forEach((o) => {
       const d = (o.date || "").slice(0, 10);
       if (d.length < 10 || d < dFrom || d >= dTo) return;
       const amt = Number(o.amount || 0);
@@ -1103,6 +1122,7 @@
         incoming.poojas = mergeById(state.poojas, incoming.poojas);
         incoming.expenseItems = mergeById(state.expenseItems, incoming.expenseItems);
         incoming.orders = mergeById(state.orders, incoming.orders);
+        incoming.donations = mergeById(state.donations || [], incoming.donations || []);
         incoming.expenses = mergeById(state.expenses, incoming.expenses);
         if (state.settings && incoming.settings) {
           Object.assign(state.settings, incoming.settings);
@@ -1190,7 +1210,7 @@
     const unchanged = seq === editSeq;
     if (data.receipts) {
       const ids = data.receipts;
-      (state.orders || []).forEach((o) => {
+      incomeRows().forEach((o) => {
         if (!o.receiptNo && ids[o.id]) o.receiptNo = ids[o.id];
       });
     }
@@ -1278,6 +1298,9 @@
   }
   function liveOrder(id) {
     return (state.orders || []).find((x) => x.id === id);
+  }
+  function liveDonation(id) {
+    return (state.donations || []).find((x) => x.id === id);
   }
   function liveExpense(id) {
     return (state.expenses || []).find((x) => x.id === id);
@@ -1608,10 +1631,11 @@
   // in the Daily view only; the day shown there is stamped on every new row.
 
   const PAGE_ROWS = 100;
-  const scope = { orders: "daily", expenses: "daily", day: "", month: "" };
-  const shown = { orders: PAGE_ROWS, expenses: PAGE_ROWS };
+  const scope = { orders: "daily", donations: "daily", expenses: "daily", day: "", month: "" };
+  const shown = { orders: PAGE_ROWS, donations: PAGE_ROWS, expenses: PAGE_ROWS };
   const KIND = {
     orders: { id: "order", list: () => state.orders || [], render: () => renderOrders() },
+    donations: { id: "donation", list: () => state.donations || [], render: () => renderDonations() },
     expenses: { id: "expense", list: () => state.expenses || [], render: () => renderExpenses() },
   };
 
@@ -1662,7 +1686,8 @@
     });
     const total = rows.reduce((a, r) => a + Number(r.amount || 0), 0);
     const n = rows.length;
-    const word = kind === "orders" ? (n === 1 ? "orderWord1" : "orderWord") : (n === 1 ? "expenseWord1" : "expenseWord");
+    const kindWord = { orders: ["orderWord1", "orderWord"], donations: ["donationWord1", "donationWord"], expenses: ["expenseWord1", "expenseWord"] }[kind];
+    const word = n === 1 ? kindWord[0] : kindWord[1];
     $(id + "-summary").textContent = `${n} ${t(word)} · ${money(total)}`;
     const add = $("add-" + id);
     add.disabled = view !== "daily";
@@ -1720,7 +1745,7 @@
       host.appendChild(
         combo(months, workMonth(), (m) => {
           scope.month = m;
-          shown.orders = shown.expenses = PAGE_ROWS;
+          shown.orders = shown.donations = shown.expenses = PAGE_ROWS;
           renderScoped();
         })
       );
@@ -1734,13 +1759,13 @@
 
   function setWorkDay(d) {
     scope.day = clampDay(d);
-    shown.orders = shown.expenses = PAGE_ROWS;
+    shown.orders = shown.donations = shown.expenses = PAGE_ROWS;
     hideCombo();
     renderScoped();
   }
 
   function renderScoped() {
-    ["orders", "expenses"].forEach((k) => {
+    ["orders", "donations", "expenses"].forEach((k) => {
       mountScope(k);
       KIND[k].render();
     });
@@ -1755,7 +1780,7 @@
     KIND[kind].render();
   }
 
-  ["orders", "expenses"].forEach((kind) => {
+  ["orders", "donations", "expenses"].forEach((kind) => {
     const id = KIND[kind].id;
     document.querySelectorAll(`#${id}-switch .btn`).forEach((b) => {
       b.addEventListener("click", () => setView(kind, b.dataset.view));
@@ -1832,6 +1857,7 @@
       });
     };
     apply(state.orders || [], "name", "nameMl");
+    apply(state.donations || [], "name", "nameMl");
     apply(state.expenses || [], "person", "personMl");
     refreshPersonInputs();
   }
@@ -1839,6 +1865,11 @@
   function refreshPersonInputs() {
     document.querySelectorAll("#order-body tr[data-id]").forEach((tr) => {
       const r = liveOrder(tr.dataset.id);
+      const inp = tr.querySelector("input[data-person]");
+      if (r && inp && document.activeElement !== inp) inp.value = personView(r.name, r.nameMl);
+    });
+    document.querySelectorAll("#donation-body tr[data-id]").forEach((tr) => {
+      const r = liveDonation(tr.dataset.id);
       const inp = tr.querySelector("input[data-person]");
       if (r && inp && document.activeElement !== inp) inp.value = personView(r.name, r.nameMl);
     });
@@ -1980,6 +2011,100 @@
     return tr;
   }
 
+  function renderDonations() {
+    hideCombo();
+    const body = $("donation-body");
+    body.innerHTML = "";
+    const rows = scopedRows("donations");
+    const frag = document.createDocumentFragment();
+    rows.slice(0, shown.donations).forEach((d) => frag.appendChild(donationRow(d)));
+    body.appendChild(frag);
+    updateScopeUI("donations", rows);
+  }
+
+  // Same layout as an order, but there is no pooja: the amount is free and the name and
+  // nakshathra may stay empty.
+  function donationRow(d) {
+    const tr = document.createElement("tr");
+    tr.dataset.id = d.id;
+    const date = document.createElement("input");
+    date.type = "date";
+    date.value = d.date || "";
+    date.addEventListener("change", () => {
+      const row = liveDonation(d.id);
+      if (!row) return;
+      row.date = date.value;
+      scheduleSave();
+      if (!inScope("donations", row)) renderDonations();
+    });
+    const amount = document.createElement("input");
+    amount.type = "number";
+    amount.min = "0";
+    amount.step = "0.01";
+    amount.value = d.amount || "";
+    amount.addEventListener("change", () => {
+      const row = liveDonation(d.id);
+      if (!row) return;
+      row.amount = Number(amount.value || 0);
+      scheduleSave();
+      updateScopeUI("donations", scopedRows("donations"));
+    });
+    const name = personInput(() => liveDonation(d.id), "name", "nameMl", personView(d.name, d.nameMl));
+    const nak = combo(namesToOptions(meta.nakshathras || []), d.nakshathra, (id) => {
+      const row = liveDonation(d.id);
+      if (!row) return;
+      row.nakshathra = id;
+      scheduleSave();
+    }, { allowEmpty: true, emptyLabel: "—" });
+    const pay = combo(namesToOptions(meta.paymentModes || ["Cash", "Bank", "UPI", "Cheque"]), d.paymentMode || "Cash", (id) => {
+      const row = liveDonation(d.id);
+      if (!row) return;
+      row.paymentMode = id;
+      scheduleSave();
+    });
+    const ref = document.createElement("input");
+    ref.value = d.refNumber || "";
+    ref.addEventListener("change", () => {
+      const row = liveDonation(d.id);
+      if (!row) return;
+      row.refNumber = ref.value.trim();
+      scheduleSave();
+    });
+    const remarks = document.createElement("input");
+    remarks.value = d.remarks || "";
+    const saveRemarks = () => {
+      const row = liveDonation(d.id);
+      if (!row) return;
+      row.remarks = remarks.value.trim();
+      scheduleSave();
+    };
+    remarks.addEventListener("input", saveRemarks);
+    remarks.addEventListener("change", saveRemarks);
+    const del = document.createElement("button");
+    del.className = "btn danger";
+    del.textContent = t("delete");
+    del.addEventListener("click", () => {
+      state.donations = (state.donations || []).filter((x) => x.id !== d.id);
+      scheduleSave();
+      renderDonations();
+    });
+    const dup = dupButton(() => {
+      const list = state.donations || [];
+      const at = list.findIndex((x) => x.id === d.id);
+      if (at < 0) return;
+      list.splice(at + 1, 0, Object.assign({}, list[at], { id: uid(), receiptNo: 0 }));
+      scheduleSave();
+      renderDonations();
+    });
+    const td = (n) => {
+      const c = document.createElement("td");
+      c.appendChild(n);
+      return c;
+    };
+    tr.append(td(date), td(amount), td(name), td(nak), td(pay), td(ref), td(remarks), actionsCell(dup, del));
+    return tr;
+  }
+
   function renderExpenses() {
     hideCombo();
     const body = $("expense-body");
@@ -2116,7 +2241,7 @@
 
   function viewDays() {
     const days = new Set();
-    [...(state.orders || []), ...(state.expenses || [])].forEach((r) => {
+    [...incomeRows(), ...(state.expenses || [])].forEach((r) => {
       const d = (r.date || "").slice(0, 10);
       if (d.length === 10 && inPeriod(d)) days.add(d);
     });
@@ -2155,6 +2280,10 @@
     renderDayPivot();
   }
 
+  function isDonation(r) {
+    return !!r && (state.donations || []).indexOf(r) >= 0;
+  }
+
   function orderPeriodText(o) {
     const p = poojaById(o.poojaId);
     const freq = (p && p.frequency) || "day";
@@ -2189,7 +2318,7 @@
     let cashOut = 0;
     let bankIn = 0;
     let bankOut = 0;
-    const dayOrders = (state.orders || [])
+    const dayOrders = incomeRows()
       .filter((o) => (o.date || "").slice(0, 10) === day)
       .sort((a, b) => Number(a.receiptNo || 0) - Number(b.receiptNo || 0));
     const dayExpenses = (state.expenses || []).filter((e) => (e.date || "").slice(0, 10) === day);
@@ -2211,7 +2340,7 @@
       closingBank: bank + bankIn - bankOut,
       closingTotal: cash + cashIn - cashOut + bank + bankIn - bankOut,
     };
-    const shownOrders = dayOrders.filter((o) => !pid || o.poojaId === pid);
+    const shownOrders = dayOrders.filter((o) => !pid || o.poojaId === pid); // a pooja filter hides donations
     const shownExpenses = dayExpenses.filter((e) => !eid || e.itemId === eid);
     const incTotal = shownOrders.reduce((a, o) => a + Number(o.amount || 0), 0);
     const expTotal = shownExpenses.reduce((a, e) => a + Number(e.amount || 0), 0);
@@ -2219,8 +2348,8 @@
     $("day-orders").innerHTML = shownOrders.length
       ? shownOrders.map((o) => `<tr>
           <td>${o.receiptNo ? esc(o.receiptNo) : "—"}</td>
-          <td>${esc(displayName(poojaById(o.poojaId)))}</td>
-          <td>${esc(orderPeriodText(o))}</td>
+          <td>${o.poojaId === undefined && isDonation(o) ? esc(t("donationLabel")) : esc(displayName(poojaById(o.poojaId)))}</td>
+          <td>${isDonation(o) ? "" : esc(orderPeriodText(o))}</td>
           <td>${esc(personView(o.name, o.nameMl))}</td>
           <td>${esc(vocab(o.nakshathra || ""))}</td>
           <td>${esc(vocab(o.paymentMode || "Cash"))}</td>
@@ -2247,7 +2376,7 @@
     const dt = periodTo();
     let first = df ? df.slice(0, 7) : "";
     let last = first;
-    [...(state.orders || []), ...(state.expenses || [])].forEach((r) => {
+    [...incomeRows(), ...(state.expenses || [])].forEach((r) => {
       const d = (r.date || "").slice(0, 10);
       if (d.length < 10 || !inPeriod(d)) return;
       if (!first || d.slice(0, 7) < first) first = d.slice(0, 7);
@@ -2278,7 +2407,7 @@
     let bankOut = 0;
     let income = 0;
     let expense = 0;
-    (state.orders || []).forEach((o) => {
+    incomeRows().forEach((o) => {
       const d = (o.date || "").slice(0, 10);
       if (d.slice(0, 7) !== ym || !inPeriod(d)) return;
       const amt = Number(o.amount || 0);
@@ -2323,7 +2452,7 @@
     let bankOut = 0;
     let income = 0;
     let expense = 0;
-    (state.orders || []).forEach((o) => {
+    incomeRows().forEach((o) => {
       if (!inPeriod(o.date)) return;
       const amt = Number(o.amount || 0);
       income += amt;
@@ -2414,6 +2543,18 @@
       incRows.push([displayName(p), cnt, amt]);
       incTotal += amt;
     });
+    if (!pid) {
+      let amt = 0;
+      let cnt = 0;
+      (state.donations || []).forEach((d) => {
+        if ((d.date || "").slice(0, 7) === ym && inPeriod(d.date)) {
+          amt += Number(d.amount || 0);
+          cnt += 1;
+        }
+      });
+      incRows.push([t("donationLabel"), cnt, amt]);
+      incTotal += amt;
+    }
     const expRows = [];
     let expTotal = 0;
     (state.expenseItems || []).forEach((it) => {
@@ -2455,6 +2596,18 @@
       incRows.push([displayName(p), cnt, amt]);
       incTotal += amt;
     });
+    if (!pid) {
+      let amt = 0;
+      let cnt = 0;
+      (state.donations || []).forEach((d) => {
+        if (inPeriod(d.date)) {
+          amt += Number(d.amount || 0);
+          cnt += 1;
+        }
+      });
+      incRows.push([t("donationLabel"), cnt, amt]);
+      incTotal += amt;
+    }
     const expRows = [];
     let expTotal = 0;
     (state.expenseItems || []).forEach((it) => {
@@ -2578,6 +2731,27 @@
     scheduleSave();
     renderOrders();
     focusNewRow("order-body", id);
+  });
+  $("add-donation").addEventListener("click", () => {
+    if (scope.donations !== "daily") return;
+    const day = workDay();
+    const id = uid();
+    if (!state.donations) state.donations = [];
+    state.donations.push({
+      id,
+      date: day,
+      amount: 0,
+      name: "",
+      nameMl: "",
+      nakshathra: "",
+      paymentMode: "Cash",
+      refNumber: "",
+      remarks: "",
+      receiptNo: 0,
+    });
+    scheduleSave();
+    renderDonations();
+    focusNewRow("donation-body", id);
   });
   $("add-expense").addEventListener("click", () => {
     if (scope.expenses !== "daily") return;
@@ -2825,6 +2999,7 @@
       ul.className = "combine-sum";
       [
         `Orders added: ${sm.orders || 0}`,
+        `Donations added: ${sm.donations || 0}`,
         `Expenses added: ${sm.expenses || 0}`,
         `New poojas: ${sm.newPoojas || 0} · new expense items: ${sm.newItems || 0}`,
         sm.renumbered ? `Receipt numbers reassigned (clash): ${sm.renumbered}` : "",
