@@ -7,7 +7,7 @@ alwaysApply: true
 
 Details: **AGENTS.md** → “Licensing”.
 
-- App version lives in `VERSION` and the `APP_VERSION` string in `app.py` (keep them identical; today `1.0.0`). The version is NOT part of a licence: one key works for every release.
+- App version lives in `VERSION` and the `APP_VERSION` string in `app.py` (keep them identical; today `1.1.0`). The version is NOT part of a licence: one key works for every release.
 - Keys are `VBL1-` + base64url(payload) + `.` + base64url(Ed25519 signature). Public keys live in `config/licence_keys.json` (placeholder entries start with `REPLACE`). Device ID = 64-hex SHA-256 of `"temple-accounts|" + machine id`.
 - NEVER add a private key or shared secret to the repo. No key generator here; tests use a throwaway keypair.
 - Recheck on every launch and API call. Copied `license.json` on another machine fails. Overlay `#activate-screen` until `POST /api/activate`; other APIs 403.
