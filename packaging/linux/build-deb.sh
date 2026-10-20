@@ -49,12 +49,11 @@ Version: $VER
 Section: misc
 Priority: optional
 Architecture: all
-Depends: python3 (>= 3.9), python3-openpyxl, python3-cryptography
-Recommends: python3-webview, gir1.2-webkit2-4.1 | gir1.2-webkit2-4.0
+Depends: python3 (>= 3.9), python3-openpyxl, python3-cryptography, python3-webview, gir1.2-webkit2-4.1 | gir1.2-webkit2-4.0
 Maintainer: Vishnu Balachandran <vishnubalachandran596@gmail.com>
 Description: Temple accounts: poojas, expenses, day book and pivots
- Offline accounts app for temples. Opens in its own window (or your browser
- if the window libraries are missing). Needs a licence key from
+ Offline accounts app for temples. Opens in its own window;
+ closing the window quits the app. Needs a licence key from
  vishnubalachandran.com. Data is stored in ~/Documents/Temple Accounts.
 EOF2
 

@@ -2852,6 +2852,8 @@ def native_window_wanted() -> bool:
     """App-window mode needs pywebview. TEMPLE_BROWSER=1 / TEMPLE_NO_BROWSER=1 keep the old browser behaviour."""
     if os.environ.get("TEMPLE_NO_BROWSER") == "1" or os.environ.get("TEMPLE_BROWSER") == "1":
         return False
+    if getattr(sys, "frozen", False) or Path(__file__).resolve().parent == Path("/usr/lib/temple-accounts"):
+        return True  # installed builds always use the window (no browser fallback)
     try:
         import webview  # noqa: F401
         return True
@@ -2881,6 +2883,25 @@ class NativeApi:
             webbrowser.open(str(url))
             return True
         return False
+
+
+def show_fatal(message: str) -> None:
+    """Tell the user why the app is quitting, with whatever dialog the platform has."""
+    print(message, flush=True)
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(0, message, "Temple Accounts", 0x10)
+        elif sys.platform == "darwin":
+            subprocess.run(["osascript", "-e", 'display dialog %s buttons {"OK"} with title "Temple Accounts" with icon stop'
+                            % json.dumps(message)], check=False)
+        else:
+            for tool in (["zenity", "--error", "--text", message], ["kdialog", "--error", message], ["xmessage", message]):
+                if shutil.which(tool[0]):
+                    subprocess.run(tool, check=False)
+                    break
+    except Exception:
+        pass
 
 
 def run_native_window() -> bool:
@@ -2949,12 +2970,13 @@ def main():
         threading.Thread(target=_httpd.serve_forever, daemon=True).start()
         if run_native_window():
             return
-        threading.Timer(0.3, open_browser).start()  # window failed: use the browser instead
-        try:
-            while True:
-                time.sleep(3600)
-        except KeyboardInterrupt:
-            _shutdown()
+        # No window means nothing the user can close to stop the app, so do not keep a hidden server alive.
+        show_fatal(
+            "Temple Accounts could not open its window.\n\n"
+            "Windows: install the free Microsoft Edge WebView2 Runtime (https://go.microsoft.com/fwlink/p/?LinkId=2124703).\n"
+            "Linux: sudo apt install python3-webview gir1.2-webkit2-4.1\n\n"
+            "Details are in temple.log.")
+        _shutdown()
         return
     threading.Timer(0.3, open_browser).start()
     try:
