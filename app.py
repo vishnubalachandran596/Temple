@@ -2680,7 +2680,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": err.message, "code": err.code}, 400)
             save_license(key)
             return self._json({"ok": True, "activated": True, "deviceId": device_hash(), "licence": licence_info()})
-        if path != "/api/quit" and self._need_license():
+        if path not in ("/api/quit", "/api/focus") and self._need_license():
             return
         if path == "/api/create":
             if STATE is not None:
@@ -2772,6 +2772,9 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True})
             threading.Timer(0.4, _shutdown).start()
             return
+        if path == "/api/focus":  # a second launch asks the running window to come to the front
+            _focus_window()
+            return self._json({"ok": True})
         self.send_error(404)
 
 
@@ -2834,6 +2837,88 @@ def configure_stdio():
         sys.stderr = logf
 
 
+_window = None  # the native pywebview window, when running in app-window mode
+
+
+def _focus_window():
+    w = _window
+    if w is None:
+        return
+    try:
+        w.restore()
+        w.show()
+        w.on_top = True
+        w.on_top = False
+    except Exception:
+        pass
+
+
+def native_window_wanted() -> bool:
+    """App-window mode needs pywebview. TEMPLE_BROWSER=1 / TEMPLE_NO_BROWSER=1 keep the old browser behaviour."""
+    if os.environ.get("TEMPLE_NO_BROWSER") == "1" or os.environ.get("TEMPLE_BROWSER") == "1":
+        return False
+    try:
+        import webview  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+class NativeApi:
+    """Methods the page can call through window.pywebview.api (only exists in app-window mode)."""
+
+    def save_copy(self, name):
+        """Offer a Save dialog for a file that /api/export already wrote into data/exports."""
+        import webview
+        src = data_dir() / "exports" / Path(str(name)).name
+        if not src.is_file():
+            return False
+        kind = getattr(getattr(webview, "FileDialog", None), "SAVE", None) or getattr(webview, "SAVE_DIALOG")
+        dest = _window.create_file_dialog(kind, directory=str(Path.home() / "Documents"), save_filename=src.name)
+        if not dest:
+            return False
+        dest = dest[0] if isinstance(dest, (list, tuple)) else dest
+        shutil.copyfile(src, dest)
+        return True
+
+    def open_url(self, url):
+        if str(url).startswith("https://"):
+            webbrowser.open(str(url))
+            return True
+        return False
+
+
+def run_native_window() -> bool:
+    """Show the app in its own window; closing it quits the app. Returns False if the window could not start
+    (then the caller falls back to the browser)."""
+    global _window
+    try:
+        import webview
+        _window = webview.create_window("Temple Accounts", URL, width=1360, height=900, min_size=(1000, 650),
+                                        js_api=NativeApi())
+        def _closing(*a):
+            # Let the page push any pending edit to the server, then write the live Excel once, before exit.
+            try:
+                _window.evaluate_js("window.__templeFlush && window.__templeFlush()")
+                time.sleep(0.8)
+                if STATE is not None:
+                    write_operating_excel()
+            except Exception:
+                pass
+        _window.events.closing += _closing
+        _window.events.closed += lambda *a: _shutdown()
+        kw = {}
+        if sys.platform == "win32":
+            kw["gui"] = "edgechromium"  # never fall back to the old Internet Explorer engine
+        webview.start(**kw)  # blocks until the window is closed
+        return True
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        _window = None
+        return False
+
+
 def main():
     global STATE, _httpd, _last_excel_write
     configure_stdio()
@@ -2848,14 +2933,34 @@ def main():
         if operating_path().exists():
             _last_excel_write = operating_path().stat().st_mtime
     TCPServer.allow_reuse_address = False
+    native = native_window_wanted()
     try:
         _httpd = ThreadingHTTPServer((HOST, PORT), Handler)
     except OSError:
+        if native:
+            try:
+                import urllib.request
+                urllib.request.urlopen(urllib.request.Request(URL + "/api/focus", data=b"{}", method="POST"), timeout=2).read()
+            except Exception:
+                pass
+            print("Already running - brought its window to the front", flush=True)
+            return
         open_browser()
         print(f"Already running — opened {URL}", flush=True)
         time.sleep(1.2)
         return
     print(f"Temple Accounts at {URL}", flush=True)
+    if native:
+        threading.Thread(target=_httpd.serve_forever, daemon=True).start()
+        if run_native_window():
+            return
+        threading.Timer(0.3, open_browser).start()  # window failed: use the browser instead
+        try:
+            while True:
+                time.sleep(3600)
+        except KeyboardInterrupt:
+            _shutdown()
+        return
     threading.Timer(0.3, open_browser).start()
     try:
         _httpd.serve_forever()

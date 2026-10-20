@@ -57,7 +57,7 @@ state.json  operating.xlsx  license.json
 | `.github/workflows/build-windows.yml` | Job **Build apps** — push `main` → tag `latest` |
 | `.github/workflows/release.yml` | Job **Release versioned apps** — tag `release/x.y.z` |
 
-**Stack:** one Python file + vanilla web. Python **stdlib HTTP**. Dependencies (`requirements.txt`): `openpyxl` (reading workbooks), `cryptography` (licence signature check), `pyinstaller` (builds). Excel is **written** by the app's own raw-XML writer, not openpyxl.
+**Stack:** one Python file + vanilla web. Python **stdlib HTTP**. Dependencies (`requirements.txt`): `openpyxl` (reading workbooks), `cryptography` (licence signature check), `pywebview` (native window, Windows/Mac only), `pyinstaller` (builds). Excel is **written** by the app's own raw-XML writer, not openpyxl.
 
 Python **3.9** on the author’s Mac: keep `from __future__ import annotations`. Put `global NAME` at the **top** of any function that assigns a module global.
 
@@ -236,3 +236,7 @@ Windows Defender flags unsigned PyInstaller one-file exes ("contains a virus or 
 ### Microsoft Store (MSIX)
 
 CI also builds an unsigned `TempleAccounts.msix` (artifact `windows-msix`, not a release asset) with `scripts/make_msix.py` from `packaging/msix/AppxManifest.xml`. The Store signs it, so Store installs show no Defender or SmartScreen warning. Identity values come from Partner Center (Product identity) and are set as GitHub repository **variables** `MSIX_IDENTITY_NAME`, `MSIX_PUBLISHER` (`CN=...`) and `MSIX_PUBLISHER_DISPLAY`; without them the package builds with placeholders that the Store rejects. Store installs are read-only, so `data_dir()` falls back to `Documents\Temple Accounts`. Replace the generated tile art by committing PNGs to `packaging/msix/Assets/`. Declare `runFullTrust`; give reviewers a test licence key in the certification notes.
+
+### App window (pywebview)
+
+On Windows and Mac the app opens its own native window (pywebview: WebView2 on Windows, WKWebView on Mac) pointing at the local server. Closing the window flushes pending edits, writes `operating.xlsx` and quits; the Quit button still works. A second launch asks the running instance to come to the front (`POST /api/focus`, no licence needed), so two windows cannot exist. Page-to-Python bridge: `NativeApi` in `app.py` (`save_copy` for the Export Save dialog, `open_url` for the Buy link); `app.js` uses it only when `window.pywebview.api` exists, otherwise the old browser behaviour (blob download, normal links). If the window cannot start, the app falls back to the browser. `TEMPLE_BROWSER=1` or `TEMPLE_NO_BROWSER=1` force browser mode (tests, development); Linux has no pywebview and always uses the browser. The window code is untested on real Windows/Mac machines as of 2026-10-20: check Export, Buy, file pickers, the Malayalam keyboard and close-to-quit there.

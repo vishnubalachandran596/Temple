@@ -2719,6 +2719,8 @@
     return true;
   }
 
+  window.__templeFlush = () => flushEdits(); // called by the app window just before it closes
+
   $("btn-export").addEventListener("click", async () => {
     if (blocked || !state) return;
     busyStart(t("exporting"));
@@ -2729,6 +2731,12 @@
       const blob = await res.blob();
       const dispo = res.headers.get("Content-Disposition") || "";
       const m = dispo.match(/filename="([^"]+)"/);
+      if (window.pywebview && window.pywebview.api && window.pywebview.api.save_copy) {
+        // App-window mode: the server already wrote the file to data/exports; ask where to save a copy.
+        const saved = await window.pywebview.api.save_copy(m ? m[1] : "Temple_Export.xlsx");
+        if (saved) showBanner(t("exported"));
+        return;
+      }
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
       a.download = m ? m[1] : "Temple_Export.xlsx";
@@ -2739,6 +2747,15 @@
       showBanner(err.message, true);
     } finally {
       busyEnd();
+    }
+  });
+
+  // Links that must open in the real browser when running in the app window.
+  document.addEventListener("click", (e) => {
+    const a = e.target.closest && e.target.closest("a[target=_blank]");
+    if (a && window.pywebview && window.pywebview.api && window.pywebview.api.open_url) {
+      e.preventDefault();
+      window.pywebview.api.open_url(a.href);
     }
   });
 

@@ -4,7 +4,7 @@ A simple order and expense tracker for temples or small scale operations.
 
 **Agents / architecture:** [AGENTS.md](AGENTS.md) (Cursor, Claude, Copilot, Gemini). Licensing: AGENTS.md → *Licensing*.
 
-Unzip the Windows download, then double-click `TempleAccounts.exe` inside the folder (keep the folder together). It starts a local server and opens **http://127.0.0.1:8765** in a new browser tab. Only one copy can run at a time; a second click reopens that tab.
+Unzip the Windows download, then double-click `TempleAccounts.exe` inside the folder (keep the folder together). It starts a local server and shows the app in its own window (closing the window quits the app). If the window cannot open, it falls back to **http://127.0.0.1:8765** in your browser. Only one copy can run at a time; a second click reopens that tab.
 
 ## First run
 
