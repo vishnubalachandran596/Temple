@@ -160,6 +160,8 @@ jobs:
           ls -la dist
           test -f "dist/TempleAccounts-${APP_VERSION}-windows.zip"
           test -f "dist/TempleAccounts-${APP_VERSION}-Setup.exe"
+          test -f "dist/TempleAccounts.msix"
+          mv dist/TempleAccounts.msix "dist/TempleAccounts-${APP_VERSION}.msix"
           test -f "dist/TempleAccounts-${APP_VERSION}.app.zip"
           test -f "dist/TempleAccounts-${APP_VERSION}-linux.deb"
       - name: Publish versioned release
@@ -173,6 +175,7 @@ jobs:
           files: |
             dist/TempleAccounts-${{ env.APP_VERSION }}-windows.zip
             dist/TempleAccounts-${{ env.APP_VERSION }}-Setup.exe
+            dist/TempleAccounts-${{ env.APP_VERSION }}.msix
             dist/TempleAccounts-${{ env.APP_VERSION }}.app.zip
             dist/TempleAccounts-${{ env.APP_VERSION }}-linux.deb
           body: |
@@ -183,6 +186,8 @@ jobs:
             **Windows installer (recommended offline download):** [TempleAccounts-${{ env.APP_VERSION }}-Setup.exe](https://github.com/${{ github.repository }}/releases/download/release%2F${{ env.APP_VERSION }}/TempleAccounts-${{ env.APP_VERSION }}-Setup.exe)
 
             **Windows, no admin rights (zip):** [TempleAccounts-${{ env.APP_VERSION }}-windows.zip](https://github.com/${{ github.repository }}/releases/download/release%2F${{ env.APP_VERSION }}/TempleAccounts-${{ env.APP_VERSION }}-windows.zip) (unzip the whole folder, then double-click **TempleAccounts.exe** inside it)
+
+            **Microsoft Store package:** TempleAccounts-${{ env.APP_VERSION }}.msix is the unsigned package submitted to Partner Center. It cannot be installed directly; end users use the Store or the Setup.exe.
 
             **Mac (Apple Silicon):** [TempleAccounts-${{ env.APP_VERSION }}.app.zip](https://github.com/${{ github.repository }}/releases/download/release%2F${{ env.APP_VERSION }}/TempleAccounts-${{ env.APP_VERSION }}.app.zip)
             Unzip and move **TempleAccounts-${{ env.APP_VERSION }}.app** to Applications (or any folder). First open: if macOS says it cannot be verified, go to System Settings → Privacy & Security → **Open Anyway**, or run `xattr -dr com.apple.quarantine /path/to/TempleAccounts-${{ env.APP_VERSION }}.app` once in Terminal. This build is ad-hoc signed (no Apple Developer ID).
