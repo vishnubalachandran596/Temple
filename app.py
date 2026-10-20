@@ -486,6 +486,8 @@ def data_dir() -> Path:
         return _data_root
     candidates = [
         app_dir() / "data",
+        # Microsoft Store / Program Files installs are read-only: use a visible folder the user can open in Excel.
+        Path.home() / "Documents" / "Temple Accounts",
         Path.home() / "Library" / "Application Support" / "TempleAccounts",
     ]
     forced = os.environ.get("TEMPLE_DATA_DIR")  # tests only

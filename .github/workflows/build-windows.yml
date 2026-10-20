@@ -37,6 +37,21 @@ jobs:
           path: dist/TempleAccounts-windows.zip
           if-no-files-found: error
 
+      - name: Build Microsoft Store package (unsigned .msix; the Store signs it)
+        shell: pwsh
+        env:
+          MSIX_IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
+          MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+          MSIX_PUBLISHER_DISPLAY: ${{ vars.MSIX_PUBLISHER_DISPLAY }}
+        run: |
+          .\.venv\Scripts\pip install pillow
+          .\.venv\Scripts\python scripts/make_msix.py dist/TempleAccounts dist/TempleAccounts.msix
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-msix
+          path: dist/TempleAccounts.msix
+          if-no-files-found: error
+
   macos:
     runs-on: macos-latest
     steps:

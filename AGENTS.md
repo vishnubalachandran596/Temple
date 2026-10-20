@@ -232,3 +232,7 @@ Local Mac: `./build-mac.sh` (writes `dist/TempleAccounts.app`)
 ### Antivirus and Gatekeeper (unsigned builds)
 
 Windows Defender flags unsigned PyInstaller one-file exes ("contains a virus or potentially unwanted software"). Mitigations in place: onedir, no UPX, bootloader compiled in CI, a full version-info resource, zip delivery. The complete fix is code signing (an OV/EV certificate, Azure Trusted Signing or SignPath) plus a false-positive report at https://www.microsoft.com/wdsi/filesubmission. No certificate exists yet, so none is configured. macOS builds are ad-hoc signed only; notarization needs an Apple Developer ID. User steps are in README.md → "If Windows or macOS blocks the app".
+
+### Microsoft Store (MSIX)
+
+CI also builds an unsigned `TempleAccounts.msix` (artifact `windows-msix`, not a release asset) with `scripts/make_msix.py` from `packaging/msix/AppxManifest.xml`. The Store signs it, so Store installs show no Defender or SmartScreen warning. Identity values come from Partner Center (Product identity) and are set as GitHub repository **variables** `MSIX_IDENTITY_NAME`, `MSIX_PUBLISHER` (`CN=...`) and `MSIX_PUBLISHER_DISPLAY`; without them the package builds with placeholders that the Store rejects. Store installs are read-only, so `data_dir()` falls back to `Documents\Temple Accounts`. Replace the generated tile art by committing PNGs to `packaging/msix/Assets/`. Declare `runFullTrust`; give reviewers a test licence key in the certification notes.
