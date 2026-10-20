@@ -325,6 +325,10 @@
     if (b) b.textContent = label;
     document.title = ver ? "Temple Accounts " + ver : "Temple Accounts";
   }
+  // Pivot row for donations: Malayalam when the books are in Malayalam, like the pooja names.
+  function donationLabel() {
+    return lang() === "ml" ? I18N.ml.donationLabel : I18N.en.donationLabel;
+  }
   function vocab(id) {
     if (!id) return "";
     if (lang() !== "ml") return id;
@@ -2348,7 +2352,7 @@
     $("day-orders").innerHTML = shownOrders.length
       ? shownOrders.map((o) => `<tr>
           <td>${o.receiptNo ? esc(o.receiptNo) : "—"}</td>
-          <td>${o.poojaId === undefined && isDonation(o) ? esc(t("donationLabel")) : esc(displayName(poojaById(o.poojaId)))}</td>
+          <td>${o.poojaId === undefined && isDonation(o) ? esc(donationLabel()) : esc(displayName(poojaById(o.poojaId)))}</td>
           <td>${isDonation(o) ? "" : esc(orderPeriodText(o))}</td>
           <td>${esc(personView(o.name, o.nameMl))}</td>
           <td>${esc(vocab(o.nakshathra || ""))}</td>
@@ -2552,7 +2556,7 @@
           cnt += 1;
         }
       });
-      incRows.push([t("donationLabel"), cnt, amt]);
+      incRows.push([donationLabel(), cnt, amt]);
       incTotal += amt;
     }
     const expRows = [];
@@ -2605,7 +2609,7 @@
           cnt += 1;
         }
       });
-      incRows.push([t("donationLabel"), cnt, amt]);
+      incRows.push([donationLabel(), cnt, amt]);
       incTotal += amt;
     }
     const expRows = [];

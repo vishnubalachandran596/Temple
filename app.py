@@ -2110,7 +2110,7 @@ def build_workbook(state: dict, for_export: bool = False) -> "XBook":
         y, ym, wd, fy = day_parts(d)
         amt = float(dn.get("amount") or 0)
         t_rows.append([d, y, ym, wd, fy, "Income", "Bank" if is_bank_mode(dn.get("paymentMode")) else "Cash",
-                       "Donation", amt, 0, amt])
+                       xl("Donation", lang), amt, 0, amt])
     for e in sorted_expenses:
         d = e.get("date") or ""
         y, ym, wd, fy = day_parts(d)
