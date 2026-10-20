@@ -162,6 +162,7 @@
     <nav class="tabs" role="tablist">
       <button type="button" class="tab on" data-tab="poojas" data-i18n="tabPoojas">Poojas</button>
       <button type="button" class="tab" data-tab="items" data-i18n="tabItems">Expense items</button>
+      <button type="button" class="tab" data-tab="dtypes" data-i18n="tabDonationTypes">Donation types</button>
       <button type="button" class="tab" data-tab="orders" data-i18n="tabOrders">Orders</button>
       <button type="button" class="tab" data-tab="donations" data-i18n="tabDonations">Donations</button>
       <button type="button" class="tab" data-tab="expenses" data-i18n="tabExpenses">Expenses</button>
@@ -206,6 +207,24 @@
             </tr>
           </thead>
           <tbody id="item-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="tab-dtypes" class="panel">
+      <div class="panel-head">
+        <h2 data-i18n="tabDonationTypes">Donation types</h2>
+        <button type="button" class="btn primary" id="add-dtype" data-i18n="addDonationType">+ Add donation type</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th data-i18n="colName">Name</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="dtype-body"></tbody>
         </table>
       </div>
     </section>
@@ -262,6 +281,7 @@
           <thead>
             <tr>
               <th data-i18n="colDate">Date</th>
+              <th data-i18n="colDonationType">Donation type</th>
               <th data-i18n="colAmount">Amount</th>
               <th data-i18n="colName">Name</th>
               <th data-i18n="colNakshathra">Nakshathra</th>
@@ -419,6 +439,6 @@
       </div>
     </section>
   </div>
-  <script src="/app.js?v=112"></script>
+  <script src="/app.js?v=113"></script>
 </body>
 </html>

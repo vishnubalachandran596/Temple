@@ -73,3 +73,49 @@ def test_combine_adds_donations_with_new_ids():
     merged, summary = app.merge_states(st, books(app))
     assert summary["donations"] == 2 and len(merged["donations"]) == 4
     assert len({d["id"] for d in merged["donations"]}) == 4
+
+
+def typed_books(app):
+    st = books(app)
+    st["donationTypes"] = [
+        {"id": "t2", "name": "Temple renovation"},
+        {"id": "t1", "name": "Annadanam"},
+        {"id": "t3", "name": "General"},
+    ]
+    st["donations"][0]["typeId"] = "t1"
+    st["donations"][1]["typeId"] = "t2"
+    return app.normalize_state(st)
+
+
+def test_donation_types_sorted_alphabetically_and_unique():
+    app, _ = load_app(Signer())
+    st = typed_books(app)
+    assert [t["name"] for t in st["donationTypes"]] == ["Annadanam", "General", "Temple renovation"]
+    st["donationTypes"].append({"id": "t9", "name": "annadanam"})
+    assert "unique" in app.validate_orders(st)
+
+
+def test_old_books_without_types_still_load():
+    app, _ = load_app(Signer())
+    st = app.normalize_state({"settings": {}, "donations": [{"id": "d", "date": "2026-10-01", "amount": 5}]})
+    assert st["donationTypes"] == [] and st["donations"][0]["typeId"] == ""
+
+
+def test_type_survives_excel_roundtrip_and_combine(tmp_path):
+    app, _ = load_app(Signer())
+    st = typed_books(app)
+    app.assign_receipts(st)
+    f = tmp_path / "t.xlsx"
+    f.write_bytes(app.save_xlsx_bytes(app.build_workbook(st), "en"))
+    back = app.parse_workbook(f)
+    assert [t["name"] for t in back["donationTypes"]] == ["Annadanam", "General", "Temple renovation"]
+    by_id = {t["id"]: t["name"] for t in back["donationTypes"]}
+    assert [by_id.get(d["typeId"]) for d in back["donations"]] == ["Annadanam", "Temple renovation"]
+    other = typed_books(app)
+    other["donationTypes"].append({"id": "t7", "name": "Gold plating"})
+    other["donations"][0]["typeId"] = "t7"
+    merged, summary = app.merge_states(st, other)
+    assert summary["newDonationTypes"] == 1
+    names = {t["id"]: t["name"] for t in merged["donationTypes"]}
+    assert sorted(names[d["typeId"]] for d in merged["donations"]) == [
+        "Annadanam", "Gold plating", "Temple renovation", "Temple renovation"]

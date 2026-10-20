@@ -97,8 +97,8 @@ NAKSH_ML = {
     "Pooruruttathi": "പൂരുരുട്ടാതി", "Uthrattathi": "ഉത്രട്ടാതി", "Revathi": "രേവതി",
 }
 XL_ML = {
-    "AUTO-GENERATED. Do not edit this sheet. Edit Settings, Poojas, ExpenseItems, Orders, Donations, Expenses only.":
-        "തനിയെ തയ്യാറാക്കിയ ഷീറ്റ്. ഇത് തിരുത്തരുത്. തിരുത്തേണ്ടത്: Settings, Poojas, ExpenseItems, Orders, Donations, Expenses.",
+    "AUTO-GENERATED. Do not edit this sheet. Edit Settings, Poojas, ExpenseItems, DonationTypes, Orders, Donations, Expenses only.":
+        "തനിയെ തയ്യാറാക്കിയ ഷീറ്റ്. ഇത് തിരുത്തരുത്. തിരുത്തേണ്ടത്: Settings, Poojas, ExpenseItems, DonationTypes, Orders, Donations, Expenses.",
     "Pooja": "പൂജ", "Expense": "ചെലവ്", "Total": "ആകെ", "Count": "എണ്ണം",
     "Date": "തീയതി", "Particulars": "വിവരം", "Cash In": "പണം വരവ്", "Cash Out": "പണം ചെലവ്",
     "Bank In": "ബാങ്ക് വരവ്", "Bank Out": "ബാങ്ക് ചെലവ്", "Cash Bal": "പണം ശേഷം",
@@ -442,7 +442,7 @@ def fill_item_ml(item: dict) -> None:
     item["nameMl"] = ml
     item.pop("nameEn", None)
 
-EDITABLE_SHEETS = {"Settings", "Poojas", "ExpenseItems", "Orders", "Donations", "Expenses"}
+EDITABLE_SHEETS = {"Settings", "Poojas", "ExpenseItems", "DonationTypes", "Orders", "Donations", "Expenses"}
 
 _state_lock = threading.RLock()
 _excel_timer = None
@@ -805,6 +805,7 @@ def seed_state() -> dict:
         "poojas": [],
         "expenseItems": [],
         "orders": [],
+        "donationTypes": [],
         "donations": [],
         "expenses": [],
         "updatedAt": now_iso(),
@@ -840,6 +841,12 @@ def normalize_state(raw: dict) -> dict:
     s["orders"] = raw.get("orders") if raw.get("orders") is not None else []
     s["expenses"] = raw.get("expenses") if raw.get("expenses") is not None else []
     s["donations"] = raw.get("donations") if raw.get("donations") is not None else []
+    s["donationTypes"] = raw.get("donationTypes") if raw.get("donationTypes") is not None else []
+    s["donationTypes"] = [t for t in s["donationTypes"] if isinstance(t, dict)]
+    for t in s["donationTypes"]:
+        t["id"] = as_str(t.get("id")) or new_id()
+        fill_item_ml(t)
+    s["donationTypes"].sort(key=master_sort_key)
     s["poojas"] = [p for p in s["poojas"] if isinstance(p, dict)]
     s["expenseItems"] = [e for e in s["expenseItems"] if isinstance(e, dict)]
     s["orders"] = [o for o in s["orders"] if isinstance(o, dict)]
@@ -892,6 +899,7 @@ def normalize_state(raw: dict) -> dict:
         d["name"] = person_stored(d.get("name"))
         d["nameMl"] = as_str(d.get("nameMl"))
         d["remarks"] = as_str(d.get("remarks"))
+        d["typeId"] = as_str(d.get("typeId"))
     for e in s["expenses"]:
         e["id"] = as_str(e.get("id")) or new_id()
         e["amount"] = as_float(e.get("amount"))
@@ -1152,7 +1160,15 @@ def validate_orders(state: dict) -> str | None:
     eml = [as_str(e.get("nameMl")) for e in state["expenseItems"] if as_str(e.get("nameMl"))]
     if len(eml) != len(set(eml)):
         return "Expense item names must be unique."
+    tnames = [as_str(t.get("name")).lower() for t in state["donationTypes"] if as_str(t.get("name"))]
+    tml = [as_str(t.get("nameMl")) for t in state["donationTypes"] if as_str(t.get("nameMl"))]
+    if len(tnames) != len(set(tnames)) or len(tml) != len(set(tml)):
+        return "Donation type names must be unique."
     return None
+
+
+def donation_particular(type_name: str, lang: str) -> str:
+    return "Donation" + (" · " + type_name if type_name else "")
 
 
 def income_rows(state: dict) -> list:
@@ -1969,11 +1985,13 @@ def build_workbook(state: dict, for_export: bool = False) -> "XBook":
     s_bold_gold_m = st("box", "gold", True, "money")
     s_bold_green_m = st("box", "green", True, "money")
     gold_fill = st(fill="gold", border=True)
-    note_gen = xl("AUTO-GENERATED. Do not edit this sheet. Edit Settings, Poojas, ExpenseItems, Orders, Donations, Expenses only.", lang)
+    note_gen = xl("AUTO-GENERATED. Do not edit this sheet. Edit Settings, Poojas, ExpenseItems, DonationTypes, Orders, Donations, Expenses only.", lang)
 
     poojas, items = state["poojas"], state["expenseItems"]
     orders, expenses = state["orders"], state["expenses"]
     donations = state.get("donations") or []
+    dtypes = state.get("donationTypes") or []
+    dtype_name = {t["id"]: item_label(t, lang) for t in dtypes}
     pooja_by_id = {p["id"]: p for p in poojas}
     pooja_name = {p["id"]: item_label(p, lang) for p in poojas}
     item_name = {e["id"]: item_label(e, lang) for e in items}
@@ -2015,6 +2033,7 @@ def build_workbook(state: dict, for_export: bool = False) -> "XBook":
                 int(bool(p.get("variable"))), int(bool(p.get("duplicatesAllowed")))] for p in poojas])
         table(bk.sheet("ExpenseItems"), ["id", "name", "price", "variable"],
               [[e.get("id"), item_label(e, lang), e.get("price"), int(bool(e.get("variable")))] for e in items])
+        table(bk.sheet("DonationTypes"), ["id", "name"], [[t.get("id"), item_label(t, lang)] for t in dtypes])
     else:
         table(bk.sheet("Poojas"),
               ["id", "name", "nameEn", "nameMl", "frequency", "price", "variable", "duplicatesAllowed"],
@@ -2023,6 +2042,8 @@ def build_workbook(state: dict, for_export: bool = False) -> "XBook":
         table(bk.sheet("ExpenseItems"), ["id", "name", "nameEn", "nameMl", "price", "variable"],
               [[e.get("id"), item_label(e, lang), e.get("name"), e.get("nameMl"), e.get("price"),
                 int(bool(e.get("variable")))] for e in items])
+        table(bk.sheet("DonationTypes"), ["id", "name", "nameEn", "nameMl"],
+              [[t.get("id"), item_label(t, lang), t.get("name"), t.get("nameMl")] for t in dtypes])
 
     sorted_orders = sorted(orders, key=lambda x: (x.get("date") or "", x.get("receiptNo") or 0))
     sorted_expenses = sorted(expenses, key=lambda x: x.get("date") or "")
@@ -2063,13 +2084,13 @@ def build_workbook(state: dict, for_export: bool = False) -> "XBook":
     sh.table = ("OrdersData", "A1:%s%d" % (col_letter(len(o_head)), 1 + max(len(o_rows), 1)), o_head)
     sh.autofilter = ""
 
-    d_head = ["id", "date", "receiptNo", "amount", "name", "nakshathra", "paymentMode", "refNumber", "remarks",
+    d_head = ["id", "date", "receiptNo", "typeId", "typeName", "amount", "name", "nakshathra", "paymentMode", "refNumber", "remarks",
               "nameMl", "Year", "Month", "Weekday", "FinancialYear", "CashOrBank", "Count"]
     d_rows = []
     for dn in sorted_donations:
         d = dn.get("date") or ""
         y, ym, wd, fy = day_parts(d)
-        d_rows.append([dn.get("id"), d, dn.get("receiptNo"), dn.get("amount"),
+        d_rows.append([dn.get("id"), d, dn.get("receiptNo"), dn.get("typeId"), dtype_name.get(dn.get("typeId"), ""), dn.get("amount"),
                        person_view(dn.get("name"), dn.get("nameMl"), lang),
                        vocab_label(dn.get("nakshathra") or "", NAKSH_ML, lang),
                        vocab_label(dn.get("paymentMode") or "Cash", PAY_ML, lang), dn.get("refNumber"),
@@ -2110,7 +2131,7 @@ def build_workbook(state: dict, for_export: bool = False) -> "XBook":
         y, ym, wd, fy = day_parts(d)
         amt = float(dn.get("amount") or 0)
         t_rows.append([d, y, ym, wd, fy, "Income", "Bank" if is_bank_mode(dn.get("paymentMode")) else "Cash",
-                       xl("Donation", lang), amt, 0, amt])
+                       donation_particular(dtype_name.get(dn.get("typeId"), ""), lang), amt, 0, amt])
     for e in sorted_expenses:
         d = e.get("date") or ""
         y, ym, wd, fy = day_parts(d)
@@ -2148,7 +2169,7 @@ def build_workbook(state: dict, for_export: bool = False) -> "XBook":
     sh.pivots.append({
         "name": "DonationsPivot", "source": "DonationsData", "headers": d_head, "col": 15, "top": 4,
         "rows": [hix(d_head, "Year"), hix(d_head, "Month"), hix(d_head, "date")],
-        "pages": [hix(d_head, "CashOrBank"), hix(d_head, "FinancialYear")],
+        "pages": [hix(d_head, "typeName"), hix(d_head, "CashOrBank"), hix(d_head, "FinancialYear")],
         "datas": [(hix(d_head, "amount"), "Donations", 4), (hix(d_head, "Count"), "Count", 3)]})
     sh.pivots.append({
         "name": "DayBookPivot", "source": "TransactionsData", "headers": t_head, "col": 10, "top": 4,
@@ -2243,6 +2264,7 @@ def _parse_open_workbook(wb) -> dict:
     state["orders"] = []
     state["expenses"] = []
     state["donations"] = []
+    state["donationTypes"] = []
 
     seen_settings: set[str] = set()
     if "Settings" in names:
@@ -2318,6 +2340,15 @@ def _parse_open_workbook(wb) -> dict:
             "refNumber": as_str(row.get("refNumber")),
             "nameMl": as_str(row.get("nameMl")),
         })
+    if "DonationTypes" in names:
+        for row in sheet_maps(wb["DonationTypes"]):
+            en, ml = split_master_names(as_str(row.get("name")), as_str(row.get("nameEn")), as_str(row.get("nameMl")))
+            state["donationTypes"].append({"id": as_str(row.get("id")) or new_id(), "name": en, "nameMl": ml})
+    type_by_name = {}
+    for t in state["donationTypes"]:
+        type_by_name[as_str(t.get("name"))] = t["id"]
+        if t.get("nameMl"):
+            type_by_name[t["nameMl"]] = t["id"]
     if "Donations" in names:
         for row in sheet_maps(wb["Donations"]):
             state["donations"].append({
@@ -2331,6 +2362,7 @@ def _parse_open_workbook(wb) -> dict:
                 "refNumber": as_str(row.get("refNumber")),
                 "remarks": as_str(row.get("remarks")),
                 "nameMl": as_str(row.get("nameMl")),
+                "typeId": as_str(row.get("typeId")) or type_by_name.get(as_str(row.get("typeName")), ""),
             })
     expense_rows = sheet_maps(wb["Expenses"]) if "Expenses" in names else []
     if "Expenses" in names:
@@ -2550,7 +2582,7 @@ def merge_states(cur: dict, other: dict):
     merged = deepcopy(cur)
     other = deepcopy(other)
     summary = {"orders": 0, "donations": 0, "expenses": 0, "skippedOrders": 0, "skippedExpenses": 0,
-               "newPoojas": 0, "newItems": 0, "renumbered": 0}
+               "newPoojas": 0, "newItems": 0, "newDonationTypes": 0, "renumbered": 0}
 
     def map_masters(mine: list, theirs: list, added_key: str) -> dict:
         by_name = {as_str(m.get("name")).lower(): m for m in mine}
@@ -2574,6 +2606,7 @@ def merge_states(cur: dict, other: dict):
 
     pmap = map_masters(merged["poojas"], other["poojas"], "newPoojas")
     imap = map_masters(merged["expenseItems"], other["expenseItems"], "newItems")
+    tmap = map_masters(merged["donationTypes"], other["donationTypes"], "newDonationTypes")
 
     have = {o["id"]: o for o in merged["orders"]}
     used_receipts = {int(o.get("receiptNo") or 0) for o in merged["orders"] if o.get("receiptNo")}
@@ -2595,6 +2628,7 @@ def merge_states(cur: dict, other: dict):
     have_d = {d["id"] for d in merged["donations"]}
     used_d = {int(d.get("receiptNo") or 0) for d in merged["donations"] if d.get("receiptNo")} | used_receipts
     for d in other["donations"]:
+        d["typeId"] = tmap.get(d.get("typeId"), d.get("typeId"))
         if d["id"] in have_d:
             d["id"] = new_id()
         rn = int(d.get("receiptNo") or 0)
@@ -2747,6 +2781,7 @@ class Handler(BaseHTTPRequestHandler):
             "settings": incoming["settings"],
             "poojas": incoming["poojas"],
             "expenseItems": incoming["expenseItems"],
+            "donationTypes": incoming["donationTypes"],
             "receipts": {o["id"]: o["receiptNo"] for o in income_rows(incoming) if o["id"] in fresh},
         })
 

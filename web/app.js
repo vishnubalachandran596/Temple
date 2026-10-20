@@ -108,6 +108,11 @@
       tabOrders: "Orders",
       tabExpenses: "Expenses",
       tabDonations: "Donations",
+      tabDonationTypes: "Donation types",
+      addDonationType: "+ Add donation type",
+      newDonationType: "New donation type",
+      colDonationType: "Donation type",
+      donationTypeHasDonations: "This donation type has donations. Remove those first.",
       addDonation: "+ Add donation",
       donationWord: "donations",
       donationWord1: "donation",
@@ -247,6 +252,11 @@
       tabOrders: "വഴിപാടുകൾ",
       tabExpenses: "ചെലവുകൾ",
       tabDonations: "സംഭാവനകൾ",
+      tabDonationTypes: "സംഭാവന ഇനങ്ങൾ",
+      addDonationType: "+ സംഭാവന ഇനം ചേർക്കുക",
+      newDonationType: "പുതിയ സംഭാവന ഇനം",
+      colDonationType: "സംഭാവന ഇനം",
+      donationTypeHasDonations: "ഈ സംഭാവന ഇനത്തിന് സംഭാവനകളുണ്ട്. ആദ്യം അവ നീക്കുക.",
       addDonation: "+ സംഭാവന ചേർക്കുക",
       donationWord: "സംഭാവനകൾ",
       donationWord1: "സംഭാവന",
@@ -328,6 +338,20 @@
   // Pivot row for donations: Malayalam when the books are in Malayalam, like the pooja names.
   function donationLabel() {
     return lang() === "ml" ? I18N.ml.donationLabel : I18N.en.donationLabel;
+  }
+  // One income row per donation type (alphabetical), plus one for donations without a type.
+  function donationPivotRows(pred) {
+    const types = state.donationTypes || [];
+    const list = (state.donations || []).filter(pred);
+    const rows = types.map((tp) => {
+      const m = list.filter((d) => d.typeId === tp.id);
+      return [donationLabel() + " · " + displayName(tp), m.length, m.reduce((a, d) => a + Number(d.amount || 0), 0)];
+    });
+    const loose = list.filter((d) => !types.some((tp) => tp.id === d.typeId));
+    if (loose.length || !types.length) {
+      rows.push([donationLabel(), loose.length, loose.reduce((a, d) => a + Number(d.amount || 0), 0)]);
+    }
+    return rows;
   }
   function vocab(id) {
     if (!id) return "";
@@ -572,6 +596,12 @@
       if (isStockMl(en, ml)) it.nameMl = autoMl(en);
       if (!en || isMlText(en)) it.name = EN_FROM_ML[ml] || transliterateEn(ml || en) || en;
     });
+    (state.donationTypes || []).forEach((it) => {
+      const en = (it.name || "").trim();
+      const ml = (it.nameMl || "").trim();
+      if (isStockMl(en, ml)) it.nameMl = autoMl(en);
+      if (!en || isMlText(en)) it.name = EN_FROM_ML[ml] || transliterateEn(ml || en) || en;
+    });
     (state.orders || []).forEach((o) => {
       if (isMlText(o.name)) o.name = storePerson(o.name);
     });
@@ -598,7 +628,7 @@
       }
       const prevMl = (item.nameMl || "").trim();
       item.nameMl = v;
-      const placeholders = ["New pooja", "New expense"];
+      const placeholders = ["New pooja", "New expense", "New donation type"];
       const curEn = (item.name || "").trim();
       const derivedEn = prevMl && curEn === (EN_FROM_ML[prevMl] || transliterateEn(prevMl));
       if (!curEn || placeholders.indexOf(curEn) >= 0 || isMlText(curEn) || derivedEn) {
@@ -1125,6 +1155,7 @@
       if (state && incoming && !extra.fromImport) {
         incoming.poojas = mergeById(state.poojas, incoming.poojas);
         incoming.expenseItems = mergeById(state.expenseItems, incoming.expenseItems);
+        incoming.donationTypes = mergeById(state.donationTypes || [], incoming.donationTypes || []);
         incoming.orders = mergeById(state.orders, incoming.orders);
         incoming.donations = mergeById(state.donations || [], incoming.donations || []);
         incoming.expenses = mergeById(state.expenses, incoming.expenses);
@@ -1224,6 +1255,7 @@
     if (unchanged) {
       if (data.poojas) state.poojas = mergeById(state.poojas, data.poojas);
       if (data.expenseItems) state.expenseItems = mergeById(state.expenseItems, data.expenseItems);
+      if (data.donationTypes) state.donationTypes = mergeById(state.donationTypes || [], data.donationTypes);
       ensureMlNames();
     }
     if (meta.excelError) showBanner(meta.excelError, true);
@@ -1267,6 +1299,9 @@
   function poojaById(id) {
     return (state.poojas || []).find((p) => p.id === id);
   }
+  function donationTypeById(id) {
+    return (state.donationTypes || []).find((x) => x.id === id);
+  }
   function itemById(id) {
     return (state.expenseItems || []).find((e) => e.id === id);
   }
@@ -1280,6 +1315,7 @@
     if (!state) return;
     (state.poojas || []).sort(byEnglishName);
     (state.expenseItems || []).sort(byEnglishName);
+    (state.donationTypes || []).sort(byEnglishName);
   }
   // After a rename, move the row to its alphabetical place without losing focus.
   function reorderBody(bodyId, list) {
@@ -1468,6 +1504,53 @@
         return c;
       };
       tr.append(td(name), td(price), td(variable), td(del));
+      body.appendChild(tr);
+    });
+  }
+
+  function renderDonationTypes() {
+    hideCombo();
+    const body = $("dtype-body");
+    body.innerHTML = "";
+    sortMasters();
+    (state.donationTypes || []).forEach((it) => {
+      const tr = document.createElement("tr");
+      tr.dataset.id = it.id;
+      const name = document.createElement("input");
+      name.value = displayName(it);
+      const commitName = (rerender) => {
+        const row = donationTypeById(it.id);
+        if (!row) return;
+        writeMasterName(row, name.value);
+        scheduleSave();
+        if (rerender) {
+          sortMasters();
+          reorderBody("dtype-body", state.donationTypes);
+          renderDonations();
+          renderPivots();
+        }
+      };
+      name.addEventListener("input", () => commitName(false));
+      name.addEventListener("change", () => commitName(true));
+      const del = document.createElement("button");
+      del.className = "btn danger";
+      del.textContent = t("delete");
+      del.addEventListener("click", () => {
+        if ((state.donations || []).some((d) => d.typeId === it.id)) {
+          showBanner(t("donationTypeHasDonations"), true);
+          return;
+        }
+        state.donationTypes = (state.donationTypes || []).filter((x) => x.id !== it.id);
+        scheduleSave();
+        renderDonationTypes();
+        renderDonations();
+      });
+      const td = (n) => {
+        const c = document.createElement("td");
+        c.appendChild(n);
+        return c;
+      };
+      tr.append(td(name), td(del));
       body.appendChild(tr);
     });
   }
@@ -2041,6 +2124,12 @@
       scheduleSave();
       if (!inScope("donations", row)) renderDonations();
     });
+    const typeCombo = combo((state.donationTypes || []).map(itemOption), d.typeId, (id) => {
+      const row = liveDonation(d.id);
+      if (!row) return;
+      row.typeId = id;
+      scheduleSave();
+    }, { allowEmpty: true, emptyLabel: "—" });
     const amount = document.createElement("input");
     amount.type = "number";
     amount.min = "0";
@@ -2105,7 +2194,7 @@
       c.appendChild(n);
       return c;
     };
-    tr.append(td(date), td(amount), td(name), td(nak), td(pay), td(ref), td(remarks), actionsCell(dup, del));
+    tr.append(td(date), td(typeCombo), td(amount), td(name), td(nak), td(pay), td(ref), td(remarks), actionsCell(dup, del));
     return tr;
   }
 
@@ -2352,7 +2441,7 @@
     $("day-orders").innerHTML = shownOrders.length
       ? shownOrders.map((o) => `<tr>
           <td>${o.receiptNo ? esc(o.receiptNo) : "—"}</td>
-          <td>${o.poojaId === undefined && isDonation(o) ? esc(donationLabel()) : esc(displayName(poojaById(o.poojaId)))}</td>
+          <td>${isDonation(o) ? esc(donationLabel() + (donationTypeById(o.typeId) ? " · " + displayName(donationTypeById(o.typeId)) : "")) : esc(displayName(poojaById(o.poojaId)))}</td>
           <td>${isDonation(o) ? "" : esc(orderPeriodText(o))}</td>
           <td>${esc(personView(o.name, o.nameMl))}</td>
           <td>${esc(vocab(o.nakshathra || ""))}</td>
@@ -2548,16 +2637,10 @@
       incTotal += amt;
     });
     if (!pid) {
-      let amt = 0;
-      let cnt = 0;
-      (state.donations || []).forEach((d) => {
-        if ((d.date || "").slice(0, 7) === ym && inPeriod(d.date)) {
-          amt += Number(d.amount || 0);
-          cnt += 1;
-        }
+      donationPivotRows((d) => (d.date || "").slice(0, 7) === ym && inPeriod(d.date)).forEach((r) => {
+        incRows.push(r);
+        incTotal += r[2];
       });
-      incRows.push([donationLabel(), cnt, amt]);
-      incTotal += amt;
     }
     const expRows = [];
     let expTotal = 0;
@@ -2601,16 +2684,10 @@
       incTotal += amt;
     });
     if (!pid) {
-      let amt = 0;
-      let cnt = 0;
-      (state.donations || []).forEach((d) => {
-        if (inPeriod(d.date)) {
-          amt += Number(d.amount || 0);
-          cnt += 1;
-        }
+      donationPivotRows((d) => inPeriod(d.date)).forEach((r) => {
+        incRows.push(r);
+        incTotal += r[2];
       });
-      incRows.push([donationLabel(), cnt, amt]);
-      incTotal += amt;
     }
     const expRows = [];
     let expTotal = 0;
@@ -2643,6 +2720,7 @@
     sortMasters();
     renderPoojas();
     renderItems();
+    renderDonationTypes();
     renderScoped();
     renderPivots();
     mountLang();
@@ -2700,6 +2778,20 @@
       nameInput.select();
     }
   });
+  $("add-dtype").addEventListener("click", () => {
+    const en = t("newDonationType");
+    const id = uid();
+    if (!state.donationTypes) state.donationTypes = [];
+    state.donationTypes.push({ id, name: "New donation type", nameMl: autoMl("New donation type") });
+    scheduleSave();
+    sortMasters();
+    renderDonationTypes();
+    const nameInput = focusNewRow("dtype-body", id);
+    if (nameInput) {
+      nameInput.focus();
+      nameInput.select();
+    }
+  });
   $("add-item").addEventListener("click", () => {
     const en = "New expense";
     const id = uid();
@@ -2744,6 +2836,7 @@
     state.donations.push({
       id,
       date: day,
+      typeId: ((state.donationTypes || [])[0] || {}).id || "",
       amount: 0,
       name: "",
       nameMl: "",
@@ -3004,6 +3097,7 @@
       [
         `Orders added: ${sm.orders || 0}`,
         `Donations added: ${sm.donations || 0}`,
+        sm.newDonationTypes ? `New donation types: ${sm.newDonationTypes}` : "",
         `Expenses added: ${sm.expenses || 0}`,
         `New poojas: ${sm.newPoojas || 0} · new expense items: ${sm.newItems || 0}`,
         sm.renumbered ? `Receipt numbers reassigned (clash): ${sm.renumbered}` : "",
