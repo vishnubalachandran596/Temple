@@ -51,6 +51,7 @@ state.json  operating.xlsx  license.json
 | `tests/` | pytest suite for licensing (`test_licence.py`, `licence_helpers.py`) |
 | `web/` | UI (served as static files) |
 | `VERSION` | App version string (`1.0.0`). Source of truth for keys, UI, Mac plist, GHA |
+| `packaging/linux/build-deb.sh` | Builds the Linux `.deb` (source + launcher, uses the distro's Python; no PyInstaller) |
 | `build.sh` | Local Windows build (folder `dist/TempleAccounts/`) |
 | `build-mac.sh` | Local Mac `.app` (`TempleAccounts.app`) |
 | `TempleAccounts.spec` | Mac onedir bundle |
@@ -240,3 +241,7 @@ CI also builds an unsigned `TempleAccounts.msix` (artifact `windows-msix`, not a
 ### App window (pywebview)
 
 On Windows and Mac the app opens its own native window (pywebview: WebView2 on Windows, WKWebView on Mac) pointing at the local server. Closing the window flushes pending edits, writes `operating.xlsx` and quits; the Quit button still works. A second launch asks the running instance to come to the front (`POST /api/focus`, no licence needed), so two windows cannot exist. Page-to-Python bridge: `NativeApi` in `app.py` (`save_copy` for the Export Save dialog, `open_url` for the Buy link); `app.js` uses it only when `window.pywebview.api` exists, otherwise the old browser behaviour (blob download, normal links). If the window cannot start, the app falls back to the browser. `TEMPLE_BROWSER=1` or `TEMPLE_NO_BROWSER=1` force browser mode (tests, development); Linux has no pywebview and always uses the browser. The window code is untested on real Windows/Mac machines as of 2026-10-20: check Export, Buy, file pickers, the Malayalam keyboard and close-to-quit there.
+
+### Linux (.deb)
+
+`packaging/linux/build-deb.sh` builds `temple-accounts_<version>_all.deb`: the source, `web/`, `config/`, a `/usr/bin/temple-accounts` launcher and a menu entry. Depends on `python3 (>= 3.9)`, `python3-openpyxl`, `python3-cryptography`; Recommends `python3-webview` and WebKit2GTK for the app window (without them it opens the browser). Data goes to `~/Documents/Temple Accounts` (install folder is read-only). Device ID on Linux = `/etc/machine-id` (hashed like the other platforms), so the key generator never needs to know the OS: a key is just a device ID signed. CI publishes `TempleAccounts-linux.deb` on `latest` and `TempleAccounts-x.y.z-linux.deb` on versioned tags. Untested on a real desktop as of 2026-10-20; other distros (rpm, AppImage, Flatpak) are not built.

@@ -98,6 +98,7 @@ jobs:
           test -d "dist/TempleAccounts-${APP_VERSION}.app"
           ditto -c -k --keepParent "dist/TempleAccounts-${APP_VERSION}.app" "dist/TempleAccounts-${APP_VERSION}.app.zip"
           test -f "dist/TempleAccounts-${APP_VERSION}.app.zip"
+          test -f "dist/TempleAccounts-${APP_VERSION}-linux.deb"
           ls -la dist
       - uses: actions/upload-artifact@v4
         with:
@@ -105,8 +106,28 @@ jobs:
           path: dist/TempleAccounts-${{ env.APP_VERSION }}.app.zip
           if-no-files-found: error
 
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read version from tag
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          echo "APP_VERSION=${TAG#release/}" >> "$GITHUB_ENV"
+      - name: Build .deb
+        run: |
+          pip install pillow
+          packaging/linux/build-deb.sh dist
+          mv dist/temple-accounts_*_all.deb "dist/TempleAccounts-${APP_VERSION}-linux.deb"
+          ls -la dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-deb
+          path: dist/TempleAccounts-${{ env.APP_VERSION }}-linux.deb
+          if-no-files-found: error
+
   release:
-    needs: [windows, macos]
+    needs: [windows, macos, linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -135,14 +156,17 @@ jobs:
           files: |
             dist/TempleAccounts-${{ env.APP_VERSION }}-windows.zip
             dist/TempleAccounts-${{ env.APP_VERSION }}.app.zip
+            dist/TempleAccounts-${{ env.APP_VERSION }}-linux.deb
           body: |
             Temple Accounts ${{ env.APP_VERSION }}
 
-            Licence keys for this build are bound to the major version of **${{ env.APP_VERSION }}**; a new major version needs a new key.
+            A licence key works on one computer and on every version and build of the app.
 
             **Windows:** [TempleAccounts-${{ env.APP_VERSION }}-windows.zip](https://github.com/${{ github.repository }}/releases/download/release%2F${{ env.APP_VERSION }}/TempleAccounts-${{ env.APP_VERSION }}-windows.zip) (unzip the whole folder, then double-click **TempleAccounts.exe** inside it)
 
             **Mac (Apple Silicon):** [TempleAccounts-${{ env.APP_VERSION }}.app.zip](https://github.com/${{ github.repository }}/releases/download/release%2F${{ env.APP_VERSION }}/TempleAccounts-${{ env.APP_VERSION }}.app.zip)
             Unzip and move **TempleAccounts-${{ env.APP_VERSION }}.app** to Applications (or any folder). First open: if macOS says it cannot be verified, go to System Settings → Privacy & Security → **Open Anyway**, or run `xattr -dr com.apple.quarantine /path/to/TempleAccounts-${{ env.APP_VERSION }}.app` once in Terminal. This build is ad-hoc signed (no Apple Developer ID).
 
-            Double-click opens http://127.0.0.1:8765 in Google Chrome. `data/` is created next to the app.
+            The app opens in its own window. Data is stored in `data/` next to the app (Windows/Mac) or `~/Documents/Temple Accounts` when that folder is read-only (Store, Linux).
+
+            **Linux (Ubuntu/Debian/Mint):** [TempleAccounts-${{ env.APP_VERSION }}-linux.deb](https://github.com/${{ github.repository }}/releases/download/release%2F${{ env.APP_VERSION }}/TempleAccounts-${{ env.APP_VERSION }}-linux.deb). Install: `sudo apt install ./TempleAccounts-${{ env.APP_VERSION }}-linux.deb`.

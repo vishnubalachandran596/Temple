@@ -71,3 +71,7 @@ The app is not code-signed, so downloads can be flagged.
 
 - **Windows ("contains a virus or potentially unwanted software", SmartScreen):** download the `-windows.zip`, right-click the zip → Properties → tick **Unblock** → OK, then unzip and run. If Defender still quarantines it: Windows Security → Virus & threat protection → Protection history → Restore, then **Allow on device**. Do not run it from inside the zip. A signed build is the only complete fix (see AGENTS.md → Packaging).
 - **macOS ("cannot be verified"):** System Settings → Privacy & Security → **Open Anyway**, or run `xattr -dr com.apple.quarantine /path/to/TempleAccounts.app` once.
+
+## Linux
+
+Download `TempleAccounts-linux.deb` from the latest release, then `sudo apt install ./TempleAccounts-linux.deb` and open **Temple Accounts** from the app menu. Data is kept in `~/Documents/Temple Accounts`.
