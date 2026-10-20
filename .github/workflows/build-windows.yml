@@ -68,7 +68,6 @@ jobs:
           # GitHub artifacts/releases cannot attach a .app folder; zip on macOS so the bundle stays intact.
           ditto -c -k --keepParent dist/TempleAccounts.app dist/TempleAccounts.app.zip
           test -f dist/TempleAccounts.app.zip
-          test -f dist/TempleAccounts-linux.deb
           ls -la dist
       - uses: actions/upload-artifact@v4
         with:
@@ -105,6 +104,7 @@ jobs:
           ls -la dist
           test -f dist/TempleAccounts-windows.zip
           test -f dist/TempleAccounts.app.zip
+          test -f dist/TempleAccounts-linux.deb
       - name: Publish downloadable release
         uses: softprops/action-gh-release@v2
         with:

@@ -99,7 +99,6 @@ jobs:
           test -d "dist/TempleAccounts-${APP_VERSION}.app"
           ditto -c -k --keepParent "dist/TempleAccounts-${APP_VERSION}.app" "dist/TempleAccounts-${APP_VERSION}.app.zip"
           test -f "dist/TempleAccounts-${APP_VERSION}.app.zip"
-          test -f "dist/TempleAccounts-${APP_VERSION}-linux.deb"
           ls -la dist
       - uses: actions/upload-artifact@v4
         with:
@@ -146,6 +145,7 @@ jobs:
           ls -la dist
           test -f "dist/TempleAccounts-${APP_VERSION}-windows.zip"
           test -f "dist/TempleAccounts-${APP_VERSION}.app.zip"
+          test -f "dist/TempleAccounts-${APP_VERSION}-linux.deb"
       - name: Publish versioned release
         uses: softprops/action-gh-release@v2
         with:
