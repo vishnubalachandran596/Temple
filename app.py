@@ -619,13 +619,10 @@ def reset_licence_caches() -> None:
     _licence_ok_cache.clear()
 
 
-def _app_major() -> str:
-    return APP_VERSION.split(".")[0]
-
-
 def verify_licence(text: str, now: datetime | None = None) -> dict:
     """Return the payload of a valid licence key, or raise LicenceError. Works with no network.
-    Checks, in order: format, key id, signature, product, version, device, issue time."""
+    Checks, in order: format, key id, signature, product, device, issue time. The app version is deliberately NOT
+    checked: one key covers every release. An optional `ver` field in old keys is ignored."""
     damaged = LicenceError("format", "This licence key is damaged or incomplete.")
     compact = "".join((text or "").split())
     if not compact.startswith(LICENCE_PREFIX) or compact.count(".") != 1:
@@ -658,8 +655,6 @@ def verify_licence(text: str, now: datetime | None = None) -> dict:
 
     if payload.get("prod") != LICENCE_PRODUCT:
         raise LicenceError("product", "This licence key is for a different product.")
-    if as_str(payload.get("ver")) != _app_major():
-        raise LicenceError("version", "This licence key is for a different version of Temple Accounts.")
     if not hmac.compare_digest(as_str(payload.get("dev")).strip().lower().encode("utf-8"),
                                device_hash().encode("utf-8")):
         raise LicenceError("device", "This licence key was issued for a different computer.")

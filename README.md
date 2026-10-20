@@ -56,7 +56,7 @@ JSON (`data/state.json`) is the source of truth. `operating.xlsx` is the live wo
 
 Code map, HTTP API, data model and feature index: [AGENTS.md](AGENTS.md) → *Architecture*.
 
-Licensing is offline. The key is signed on the website (Ed25519); the app holds only the public key (`config/licence_keys.json`) and checks signature, product, major version, this computer's device ID and issue time. A key works on one computer; a new major version needs a new key. Full rules: [AGENTS.md](AGENTS.md) → *Licensing*. Tests: `python -m pytest tests -q`.
+Licensing is offline. The key is signed on the website (Ed25519); the app holds only the public key (`config/licence_keys.json`) and checks signature, product, this computer's device ID and issue time. A key works on one computer and on every version and build of the app. Full rules: [AGENTS.md](AGENTS.md) → *Licensing*. Tests: `python -m pytest tests -q`.
 
 Each push to `main` rebuilds **latest** (`TempleAccounts-windows.zip` / `TempleAccounts.app.zip`).
 

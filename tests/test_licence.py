@@ -63,9 +63,12 @@ def test_wrong_device(env):
     assert "different computer" in fail(app, signer.key("0" * 64), "device")
 
 
-def test_wrong_version(env):
+def test_any_app_version_is_accepted(env):
     signer, app, _ = env
-    assert "different version" in fail(app, signer.key(app.device_hash(), ver="2"), "version")
+    # one key covers every release: a missing or different "ver" field must not matter
+    assert app.verify_licence(signer.key(app.device_hash()))["prod"] == "temple-accounts"
+    assert app.verify_licence(signer.key(app.device_hash(), ver="2"))["dev"] == app.device_hash()
+    assert app.verify_licence(signer.key(app.device_hash(), ver="1"))["dev"] == app.device_hash()
 
 
 def test_wrong_product(env):

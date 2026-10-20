@@ -136,11 +136,11 @@ Seeded masters are empty. Opening cash/bank start at 0. Header **From / To** is 
 The app verifies a signed licence key fully offline (`verify_licence()` in `app.py`, `cryptography` package). It holds only **public** keys: `config/licence_keys.json` = `{"keys": {"<kid>": "<base64 raw 32-byte Ed25519 public key>"}}`, bundled by PyInstaller (`--add-data config`). Entries starting with `REPLACE` are placeholders; the app then says "Licence keys are not configured in this build." Several kids may coexist (rotation: add a new entry, keep the old one).
 
 - **Device ID** = full 64-hex SHA-256 of `"temple-accounts|" + raw machine id` (Windows `MachineGuid`, macOS `IOPlatformUUID`, Linux `/etc/machine-id` for dev/tests). `python3 app.py --device-id` prints it.
-- **Key** = `"VBL1-" + base64url(payload) + "." + base64url(signature)`, no padding. Payload = compact JSON, sorted keys: `dev, iat, kid, lic, prod="temple-accounts", v=1, ver=<app major>`. Signature = Ed25519 over `b"vb-licence/v1\n" + payload_bytes`. A `.lic` file holds the same text.
-- **Checks, in order**: format, kid, signature, product, version (major), device, `iat` not in the future (5 min skew). Errors are English only.
+- **Key** = `"VBL1-" + base64url(payload) + "." + base64url(signature)`, no padding. Payload = compact JSON, sorted keys: `dev, iat, kid, lic, prod="temple-accounts", v=1`. An old optional `ver` field is ignored. Signature = Ed25519 over `b"vb-licence/v1\n" + payload_bytes`. A `.lic` file holds the same text.
+- **Checks, in order**: format, kid, signature, product, device, `iat` not in the future (5 min skew). Errors are English only.
 - The website signs keys with a private key that exists only on the server. **This repo never holds a private key or shared secret.** Do not add one, and do not write a key generator here (tests create a throwaway keypair in `tests/licence_helpers.py`).
 - `license.json` in the data folder stores the key; it is re-verified on every launch and API call, so a copied file fails on another computer. All APIs except `/api/bootstrap`, `/api/activate`, `/api/quit` return 403 until valid.
-- Moving to a new major version needs new keys (`ver`). Rotating keys: add the new kid and public key to the config.
+- **One key covers every release and every build** (direct download, Microsoft Store, Mac) on the same computer; the app version is not checked. Keys are per computer only. Rotating keys: add the new kid and public key to the config.
 - Tests: `python -m pytest tests -q` (run in CI before building).
 
 **Temple Expert agent** (answers questions about features, rules, licensing, packaging and pricing from these docs): `.claude/agents/temple-expert.md`, `.cursor/agents/temple-expert.md`. Keep its quick facts in sync when the rules above change.

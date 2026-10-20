@@ -35,7 +35,7 @@ class Signer:
 
     def key(self, dev: str, **over) -> str:
         payload = {"dev": dev, "iat": (datetime.now(timezone.utc) - timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                   "kid": self.kid, "lic": "TAB-TEST-0001", "prod": "temple-accounts", "v": 1, "ver": "1"}
+                   "kid": self.kid, "lic": "TAB-TEST-0001", "prod": "temple-accounts", "v": 1}
         payload.update(over)
         raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
         sig = self.private.sign(b"vb-licence/v1\n" + raw)
