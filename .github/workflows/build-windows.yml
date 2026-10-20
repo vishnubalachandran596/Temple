@@ -52,6 +52,21 @@ jobs:
           path: dist/TempleAccounts.msix
           if-no-files-found: error
 
+      - name: Build single-file installer (Setup.exe)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; }
+          if (-not (Test-Path $iscc)) { throw "Inno Setup not found" }
+          $ver = (Get-Content VERSION).Trim()
+          & $iscc "/DAppVersion=$ver" "/DSourceDir=$PWD\dist\TempleAccounts" "/DOutName=TempleAccounts-Setup" packaging\windows\TempleAccounts.iss
+          if (-not (Test-Path "dist\TempleAccounts-Setup.exe")) { throw "installer not built" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-setup
+          path: dist/TempleAccounts-Setup.exe
+          if-no-files-found: error
+
   macos:
     runs-on: macos-latest
     steps:
@@ -103,6 +118,7 @@ jobs:
         run: |
           ls -la dist
           test -f dist/TempleAccounts-windows.zip
+          test -f dist/TempleAccounts-Setup.exe
           test -f dist/TempleAccounts.app.zip
           test -f dist/TempleAccounts-linux.deb
       - name: Publish downloadable release
@@ -115,12 +131,15 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             dist/TempleAccounts-windows.zip
+            dist/TempleAccounts-Setup.exe
             dist/TempleAccounts.app.zip
             dist/TempleAccounts-linux.deb
           body: |
             Download from Assets below.
 
-            **Windows:** [TempleAccounts-windows.zip](https://github.com/${{ github.repository }}/releases/latest/download/TempleAccounts-windows.zip) (unzip the whole folder, then double-click **TempleAccounts.exe** inside it)
+            **Windows installer (recommended offline download):** [TempleAccounts-Setup.exe](https://github.com/${{ github.repository }}/releases/latest/download/TempleAccounts-Setup.exe)
+
+            **Windows, no admin rights (zip):** [TempleAccounts-windows.zip](https://github.com/${{ github.repository }}/releases/latest/download/TempleAccounts-windows.zip) (unzip the whole folder, then double-click **TempleAccounts.exe** inside it)
 
             **Mac (Apple Silicon):** [TempleAccounts.app.zip](https://github.com/${{ github.repository }}/releases/latest/download/TempleAccounts.app.zip)
             Unzip and move **TempleAccounts.app** to Applications (or any folder). First open: if macOS says it cannot be verified, go to System Settings → Privacy & Security → **Open Anyway**, or run `xattr -dr com.apple.quarantine /path/to/TempleAccounts.app` once in Terminal. This build is ad-hoc signed (no Apple Developer ID).

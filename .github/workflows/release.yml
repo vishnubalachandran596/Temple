@@ -70,6 +70,21 @@ jobs:
           path: dist/TempleAccounts.msix
           if-no-files-found: error
 
+      - name: Build single-file installer (Setup.exe)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; }
+          if (-not (Test-Path $iscc)) { throw "Inno Setup not found" }
+          $ver = (Get-Content VERSION).Trim()
+          & $iscc "/DAppVersion=$ver" "/DSourceDir=$PWD\dist\TempleAccounts-$env:APP_VERSION" "/DOutName=TempleAccounts-$env:APP_VERSION-Setup" packaging\windows\TempleAccounts.iss
+          if (-not (Test-Path "dist\TempleAccounts-$env:APP_VERSION-Setup.exe")) { throw "installer not built" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-setup
+          path: dist/TempleAccounts-${{ env.APP_VERSION }}-Setup.exe
+          if-no-files-found: error
+
   macos:
     runs-on: macos-latest
     steps:
@@ -144,6 +159,7 @@ jobs:
         run: |
           ls -la dist
           test -f "dist/TempleAccounts-${APP_VERSION}-windows.zip"
+          test -f "dist/TempleAccounts-${APP_VERSION}-Setup.exe"
           test -f "dist/TempleAccounts-${APP_VERSION}.app.zip"
           test -f "dist/TempleAccounts-${APP_VERSION}-linux.deb"
       - name: Publish versioned release
@@ -156,6 +172,7 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             dist/TempleAccounts-${{ env.APP_VERSION }}-windows.zip
+            dist/TempleAccounts-${{ env.APP_VERSION }}-Setup.exe
             dist/TempleAccounts-${{ env.APP_VERSION }}.app.zip
             dist/TempleAccounts-${{ env.APP_VERSION }}-linux.deb
           body: |
@@ -163,7 +180,9 @@ jobs:
 
             A licence key works on one computer and on every version and build of the app.
 
-            **Windows:** [TempleAccounts-${{ env.APP_VERSION }}-windows.zip](https://github.com/${{ github.repository }}/releases/download/release%2F${{ env.APP_VERSION }}/TempleAccounts-${{ env.APP_VERSION }}-windows.zip) (unzip the whole folder, then double-click **TempleAccounts.exe** inside it)
+            **Windows installer (recommended offline download):** [TempleAccounts-${{ env.APP_VERSION }}-Setup.exe](https://github.com/${{ github.repository }}/releases/download/release%2F${{ env.APP_VERSION }}/TempleAccounts-${{ env.APP_VERSION }}-Setup.exe)
+
+            **Windows, no admin rights (zip):** [TempleAccounts-${{ env.APP_VERSION }}-windows.zip](https://github.com/${{ github.repository }}/releases/download/release%2F${{ env.APP_VERSION }}/TempleAccounts-${{ env.APP_VERSION }}-windows.zip) (unzip the whole folder, then double-click **TempleAccounts.exe** inside it)
 
             **Mac (Apple Silicon):** [TempleAccounts-${{ env.APP_VERSION }}.app.zip](https://github.com/${{ github.repository }}/releases/download/release%2F${{ env.APP_VERSION }}/TempleAccounts-${{ env.APP_VERSION }}.app.zip)
             Unzip and move **TempleAccounts-${{ env.APP_VERSION }}.app** to Applications (or any folder). First open: if macOS says it cannot be verified, go to System Settings → Privacy & Security → **Open Anyway**, or run `xattr -dr com.apple.quarantine /path/to/TempleAccounts-${{ env.APP_VERSION }}.app` once in Terminal. This build is ad-hoc signed (no Apple Developer ID).

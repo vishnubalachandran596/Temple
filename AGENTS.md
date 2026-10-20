@@ -249,3 +249,7 @@ The app opens its own native window (pywebview: WebView2 on Windows, WKWebView o
 ### Selling the licence
 
 The app is free to install everywhere (Microsoft Store, Mac, Linux, offline Windows zip). The licence is sold only on the website product page https://www.vishnubalachandran.com/software/temple-accounts-billing (the in-app "Buy a licence" button opens it in the real browser). Do not use the Microsoft Store in-app purchase API: one key must work on every platform. Microsoft Store policy 10.8.1 lets non-game PC apps use a secure third-party purchase API, and after install users may be sent to a browser to pay; note the third-party payment in Partner Center, state in the Store description that a licence key bought on the website is required, and give reviewers a test key.
+
+### Windows installer (Setup.exe)
+
+`packaging/windows/TempleAccounts.iss` (Inno Setup, installed on the runner via choco if missing) wraps the onedir folder into one `TempleAccounts-Setup.exe` (`TempleAccounts-x.y.z-Setup.exe` on tags): Program Files install (admin), Start menu entry, optional desktop icon, uninstaller; data stays in `Documents\Temple Accounts` because the install folder is read-only. Unsigned, so SmartScreen may still warn; the zip remains for PCs without admin rights.
