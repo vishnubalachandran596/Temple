@@ -51,7 +51,7 @@ state.json  operating.xlsx  license.json
 | `tests/` | pytest suite for licensing (`test_licence.py`, `licence_helpers.py`) |
 | `web/` | UI (served as static files) |
 | `VERSION` | App version string (`1.0.0`). Source of truth for keys, UI, Mac plist, GHA |
-| `build.sh` | Local Windows exe (`TempleAccounts.exe`) |
+| `build.sh` | Local Windows build (folder `dist/TempleAccounts/`) |
 | `build-mac.sh` | Local Mac `.app` (`TempleAccounts.app`) |
 | `TempleAccounts.spec` | Mac onedir bundle |
 | `.github/workflows/build-windows.yml` | Job **Build apps** — push `main` → tag `latest` |
@@ -148,8 +148,8 @@ The app verifies a signed licence key fully offline (`verify_licence()` in `app.
 When bumping a release:
 
 1. Change `VERSION` and the `APP_VERSION = "..."` string in `app.py` so they match (e.g. `1.1.0`).
-2. Commit, push `main` (ships unversioned `latest`: `TempleAccounts.exe` + `TempleAccounts.app.zip`).
-3. Tag `release/1.1.0` (**must match `VERSION`**) and push the tag (ships `TempleAccounts-1.1.0.exe` + `TempleAccounts-1.1.0.app.zip`). Re-releasing an existing tag means force-moving it; the repo's push policy may refuse that, in which case delete the tag on GitHub first.
+2. Commit, push `main` (ships unversioned `latest`: `TempleAccounts-windows.zip` + `TempleAccounts.app.zip`).
+3. Tag `release/1.1.0` (**must match `VERSION`**) and push the tag (ships `TempleAccounts-1.1.0-windows.zip` + `TempleAccounts-1.1.0.app.zip`). Re-releasing an existing tag means force-moving it; the repo's push policy may refuse that, in which case delete the tag on GitHub first.
 4. Only a change of the **major** number invalidates existing keys.
 
 ---
@@ -197,7 +197,7 @@ When bumping a release:
 
 ## Packaging and releases
 
-- **Windows:** PyInstaller `--onefile --noconsole`. `--add-data "web;web" --add-data "config;config"`. CI runs `python -m pytest tests -q` first. App version is the `APP_VERSION` string in `app.py` (keep identical to `VERSION`). Do not pass `--name` with dots (`1.0.0`); build `TempleAccounts.exe` then rename for a versioned release.
+- **Windows:** PyInstaller `--onedir --noconsole` with `--version-file` (from `scripts/make_version_info.py`), shipped as a zip of the folder (`TempleAccounts-windows.zip`). CI compiles PyInstaller's bootloader from source (the prebuilt one is what antivirus engines flag). **Never onefile and never UPX** (both trigger Defender false positives). `--add-data "web;web" --add-data "config;config"`. CI runs `python -m pytest tests -q` first. App version is the `APP_VERSION` string in `app.py` (keep identical to `VERSION`). Do not pass `--name` with dots (`1.0.0`); build `TempleAccounts.exe` then rename for a versioned release.
 - **Mac:** `--onedir --windowed` `.app`. **Never** onefile+windowed (exits immediately). Ad-hoc `codesign --sign -` only — there is **no Apple Developer account**. Local ship is the `.app` only (no zip, no helper `.command`). First launch may need right-click → Open because of Gatekeeper.
 - Frozen Mac `print()` crashes if stdout is None — `configure_stdio()` must run before any print, logging to `temple.log` beside the app.
 - `app_dir()`: inside `.app/Contents/MacOS/` return the folder that **contains** the `.app`.
@@ -207,12 +207,12 @@ Two GitHub Actions (do not merge them):
 
 | Trigger | Workflow | Artifacts |
 |---------|----------|-----------|
-| Push `main` | **Build apps** (`build-windows.yml`) | `TempleAccounts.exe`, `TempleAccounts.app.zip` on tag `latest` |
-| Tag `release/x.y.z` matching `VERSION` | **Release versioned apps** (`release.yml`) | `TempleAccounts-x.y.z.exe`, `TempleAccounts-x.y.z.app.zip` |
+| Push `main` | **Build apps** (`build-windows.yml`) | `TempleAccounts-windows.zip`, `TempleAccounts.app.zip` on tag `latest` |
+| Tag `release/x.y.z` matching `VERSION` | **Release versioned apps** (`release.yml`) | `TempleAccounts-x.y.z-windows.zip`, `TempleAccounts-x.y.z.app.zip` |
 
 GitHub Releases can only attach files, so the Mac job zips the `.app` with `ditto -c -k --keepParent` (do not upload a raw `.app` folder as an artifact). Local Mac build must not zip. The download is a zip that contains the `.app`.
 
-- Latest Windows: https://github.com/vishnubalachandran596/Temple/releases/latest/download/TempleAccounts.exe
+- Latest Windows: https://github.com/vishnubalachandran596/Temple/releases/latest/download/TempleAccounts-windows.zip
 - Latest Mac: https://github.com/vishnubalachandran596/Temple/releases/latest/download/TempleAccounts.app.zip
 
 ---
@@ -228,3 +228,7 @@ python3 app.py
 
 Local Windows (Git Bash): `./build.sh`  
 Local Mac: `./build-mac.sh` (writes `dist/TempleAccounts.app`)
+
+### Antivirus and Gatekeeper (unsigned builds)
+
+Windows Defender flags unsigned PyInstaller one-file exes ("contains a virus or potentially unwanted software"). Mitigations in place: onedir, no UPX, bootloader compiled in CI, a full version-info resource, zip delivery. The complete fix is code signing (an OV/EV certificate, Azure Trusted Signing or SignPath) plus a false-positive report at https://www.microsoft.com/wdsi/filesubmission. No certificate exists yet, so none is configured. macOS builds are ad-hoc signed only; notarization needs an Apple Developer ID. User steps are in README.md → "If Windows or macOS blocks the app".

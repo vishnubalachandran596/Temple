@@ -36,18 +36,23 @@ jobs:
         run: |
           $ver = $env:APP_VERSION
           python -m venv .venv
-          .\.venv\Scripts\pip install -r requirements.txt pytest
+          (Get-Content requirements.txt) | Where-Object { $_ -notmatch '^pyinstaller' } | Set-Content req-nopyi.txt
+          .\.venv\Scripts\pip install -r req-nopyi.txt pytest
           .\.venv\Scripts\python -m pytest tests -q
-          # PyInstaller --name cannot contain dots (1.0.0). Build TempleAccounts.exe, then rename.
-          .\.venv\Scripts\pyinstaller --noconfirm --clean --onefile --noconsole --name TempleAccounts --hidden-import openpyxl.cell._writer --add-data "web;web" --add-data "config;config" app.py
-          Get-ChildItem dist
-          if (-not (Test-Path dist\TempleAccounts.exe)) { throw "exe was not built" }
-          Move-Item -Force dist\TempleAccounts.exe "dist\TempleAccounts-$ver.exe"
-          if (-not (Test-Path "dist\TempleAccounts-$ver.exe")) { throw "versioned exe missing" }
+          # Compile PyInstaller's bootloader here (MSVC is on the runner): the prebuilt one is what antivirus engines flag.
+          .\.venv\Scripts\pip install --no-binary pyinstaller "pyinstaller==6.14.2"
+          if ($LASTEXITCODE -ne 0) { .\.venv\Scripts\pip install "pyinstaller==6.14.2" }
+          .\.venv\Scripts\python scripts/make_version_info.py VERSION version_info.txt
+          # PyInstaller --name cannot contain dots (1.0.0). Build TempleAccounts, then rename the folder.
+          .\.venv\Scripts\pyinstaller --noconfirm --clean --onedir --noconsole --name TempleAccounts --version-file version_info.txt --hidden-import openpyxl.cell._writer --add-data "web;web" --add-data "config;config" app.py
+          if (-not (Test-Path dist\TempleAccounts\TempleAccounts.exe)) { throw "exe was not built" }
+          Move-Item -Force dist\TempleAccounts "dist\TempleAccounts-$ver"
+          Compress-Archive -Path "dist\TempleAccounts-$ver" -DestinationPath "dist\TempleAccounts-$ver-windows.zip" -Force
+          if (-not (Test-Path "dist\TempleAccounts-$ver-windows.zip")) { throw "versioned zip missing" }
       - uses: actions/upload-artifact@v4
         with:
           name: windows-exe
-          path: dist/TempleAccounts-${{ env.APP_VERSION }}.exe
+          path: dist/TempleAccounts-${{ env.APP_VERSION }}-windows.zip
           if-no-files-found: error
 
   macos:
@@ -102,7 +107,7 @@ jobs:
       - name: Check artifacts
         run: |
           ls -la dist
-          test -f "dist/TempleAccounts-${APP_VERSION}.exe"
+          test -f "dist/TempleAccounts-${APP_VERSION}-windows.zip"
           test -f "dist/TempleAccounts-${APP_VERSION}.app.zip"
       - name: Publish versioned release
         uses: softprops/action-gh-release@v2
@@ -113,16 +118,16 @@ jobs:
           make_latest: false
           fail_on_unmatched_files: true
           files: |
-            dist/TempleAccounts-${{ env.APP_VERSION }}.exe
+            dist/TempleAccounts-${{ env.APP_VERSION }}-windows.zip
             dist/TempleAccounts-${{ env.APP_VERSION }}.app.zip
           body: |
             Temple Accounts ${{ env.APP_VERSION }}
 
             Licence keys for this build are bound to the major version of **${{ env.APP_VERSION }}**; a new major version needs a new key.
 
-            **Windows:** [TempleAccounts-${{ env.APP_VERSION }}.exe](https://github.com/${{ github.repository }}/releases/download/release%2F${{ env.APP_VERSION }}/TempleAccounts-${{ env.APP_VERSION }}.exe)
+            **Windows:** [TempleAccounts-${{ env.APP_VERSION }}-windows.zip](https://github.com/${{ github.repository }}/releases/download/release%2F${{ env.APP_VERSION }}/TempleAccounts-${{ env.APP_VERSION }}-windows.zip) (unzip the whole folder, then double-click **TempleAccounts.exe** inside it)
 
             **Mac (Apple Silicon):** [TempleAccounts-${{ env.APP_VERSION }}.app.zip](https://github.com/${{ github.repository }}/releases/download/release%2F${{ env.APP_VERSION }}/TempleAccounts-${{ env.APP_VERSION }}.app.zip)
-            Unzip and double-click **TempleAccounts-${{ env.APP_VERSION }}.app**. First time: right-click → Open if macOS blocks it. This build is ad-hoc signed (no Apple Developer ID).
+            Unzip and move **TempleAccounts-${{ env.APP_VERSION }}.app** to Applications (or any folder). First open: if macOS says it cannot be verified, go to System Settings → Privacy & Security → **Open Anyway**, or run `xattr -dr com.apple.quarantine /path/to/TempleAccounts-${{ env.APP_VERSION }}.app` once in Terminal. This build is ad-hoc signed (no Apple Developer ID).
 
             Double-click opens http://127.0.0.1:8765 in Google Chrome. `data/` is created next to the app.

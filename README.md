@@ -4,7 +4,7 @@ A simple order and expense tracker for temples or small scale operations.
 
 **Agents / architecture:** [AGENTS.md](AGENTS.md) (Cursor, Claude, Copilot, Gemini). Licensing: AGENTS.md → *Licensing*.
 
-Double-click `TempleAccounts.exe` (Windows). It starts a local server and opens **http://127.0.0.1:8765** in a new browser tab. Only one copy can run at a time; a second click reopens that tab.
+Unzip the Windows download, then double-click `TempleAccounts.exe` inside the folder (keep the folder together). It starts a local server and opens **http://127.0.0.1:8765** in a new browser tab. Only one copy can run at a time; a second click reopens that tab.
 
 ## First run
 
@@ -12,7 +12,7 @@ Double-click `TempleAccounts.exe` (Windows). It starts a local server and opens 
 2. **Create new Excel** (empty pooja and expense lists) or **Use existing Excel** (a Temple Accounts `.xlsx`; it becomes the live workbook, `data/operating.xlsx`).
 3. **Start form** — asks for temple name, From and To dates, opening cash and opening bank. When you opened an existing workbook these are read from it; change anything that is wrong, then **Continue**. The same form appears again after the header **Open** button. Everything (pivots included) is rebuilt from these values.
 
-Live data lives in `data/` next to the exe (`state.json` + Excel). That folder is not committed to git.
+Live data lives in `data/` next to the exe (inside the unzipped folder) (`state.json` + Excel). That folder is not committed to git.
 
 ## Tabs
 
@@ -40,7 +40,7 @@ python3 app.py
 
 ## Windows exe
 
-https://github.com/vishnubalachandran596/Temple/releases/latest/download/TempleAccounts.exe
+https://github.com/vishnubalachandran596/Temple/releases/latest/download/TempleAccounts-windows.zip
 
 ## Mac app (Apple Silicon)
 
@@ -58,9 +58,16 @@ Code map, HTTP API, data model and feature index: [AGENTS.md](AGENTS.md) → *Ar
 
 Licensing is offline. The key is signed on the website (Ed25519); the app holds only the public key (`config/licence_keys.json`) and checks signature, product, major version, this computer's device ID and issue time. A key works on one computer; a new major version needs a new key. Full rules: [AGENTS.md](AGENTS.md) → *Licensing*. Tests: `python -m pytest tests -q`.
 
-Each push to `main` rebuilds **latest** (`TempleAccounts.exe` / `TempleAccounts.app.zip`).
+Each push to `main` rebuilds **latest** (`TempleAccounts-windows.zip` / `TempleAccounts.app.zip`).
 
-Tag `release/x.y.z` (must match `VERSION`) runs a **separate** workflow and publishes versioned files (`TempleAccounts-1.0.0.exe` / `TempleAccounts-1.0.0.app.zip`).
+Tag `release/x.y.z` (must match `VERSION`) runs a **separate** workflow and publishes versioned files (`TempleAccounts-1.0.0-windows.zip` / `TempleAccounts-1.0.0.app.zip`).
 
 Local Windows (Git Bash): `./build.sh`  
 Local Mac: `./build-mac.sh` (writes `dist/TempleAccounts.app`)
+
+## If Windows or macOS blocks the app
+
+The app is not code-signed, so downloads can be flagged.
+
+- **Windows ("contains a virus or potentially unwanted software", SmartScreen):** download the `-windows.zip`, right-click the zip → Properties → tick **Unblock** → OK, then unzip and run. If Defender still quarantines it: Windows Security → Virus & threat protection → Protection history → Restore, then **Allow on device**. Do not run it from inside the zip. A signed build is the only complete fix (see AGENTS.md → Packaging).
+- **macOS ("cannot be verified"):** System Settings → Privacy & Security → **Open Anyway**, or run `xattr -dr com.apple.quarantine /path/to/TempleAccounts.app` once.
