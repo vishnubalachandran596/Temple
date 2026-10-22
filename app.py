@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -915,25 +916,23 @@ def normalize_state(raw: dict) -> dict:
 
 
 def load_state_from_disk() -> dict | None:
-    p = state_path()
-    if p.exists():
-        with p.open(encoding="utf-8") as f:
-            return normalize_state(json.load(f))
-    if operating_path().exists():
-        return parse_workbook(operating_path())
-    return None
+    """1.2.0: the state lives in data/temple.db. Kept for old callers: returns the store's state (or None)."""
+    global STORE
+    if STORE is None:
+        STORE = Store()
+        STORE.start(background=False)
+    return STATE
 
 
 def write_json_unlocked():
-    p = state_path()
-    tmp = p.with_suffix(".tmp")
-    STATE["updatedAt"] = now_iso()
-    with tmp.open("w", encoding="utf-8") as f:
-        json.dump(STATE, f, ensure_ascii=False, separators=(",", ":"))
-    tmp.replace(p)
+    """1.2.0: state.json is no longer written. Only stamps the in-memory state (old callers)."""
+    if STATE is not None:
+        STATE["updatedAt"] = now_iso()
 
 
 def save_state(schedule_excel: bool = True):
+    """1.2.0: every edit is already in SQLite (Store.apply_ops / replace_all). This only schedules the
+    one-way Excel reference copy."""
     with _state_lock:
         write_json_unlocked()
     if schedule_excel:
@@ -946,8 +945,8 @@ def schedule_excel_write():
         _excel_busy = True
         if _excel_timer:
             _excel_timer.cancel()
-        # Debounced: typing a row triggers many saves; build the workbook once things go quiet.
-        _excel_timer = threading.Timer(1.5, write_operating_excel)
+        # Debounced (EXCEL_DEBOUNCE, ~60 s after the LAST edit): the workbook is a one-way reference copy.
+        _excel_timer = threading.Timer(EXCEL_DEBOUNCE, write_operating_excel)
         _excel_timer.daemon = True
         _excel_timer.start()
 
@@ -955,6 +954,7 @@ def schedule_excel_write():
 def write_operating_excel():
     global _last_excel_write, _excel_error, _excel_busy
     with _excel_write_lock:
+        t0 = time.time()
         with _state_lock:
             state = deepcopy(STATE)
             _excel_busy = False  # edits made from here on re-arm the timer
@@ -964,14 +964,15 @@ def write_operating_excel():
             wb = build_workbook(state)
             tmp = path.with_suffix(".tmp.xlsx")
             tmp.write_bytes(save_xlsx_bytes(wb, lang_of(state)))
-            with _state_lock:  # a focus-time reload must never see the new file before we know its mtime
-                tmp.replace(path)
-                _last_excel_write = path.stat().st_mtime
+            tmp.replace(path)
+            _last_excel_write = path.stat().st_mtime
             _excel_error = ""
+            _daily_excel_copy(path)
         except PermissionError:
             _excel_error = "Close operating.xlsx in Excel, then click Save."
         except Exception as exc:
             _excel_error = f"Could not write Excel: {exc}"
+        slow_log("excel", time.time() - t0)
 
 
 def master_roundtrip(item: dict, old: dict) -> bool:
@@ -1014,30 +1015,6 @@ def keep_live_excel_from_overwriting_ui(parsed: dict, previous: dict | None) -> 
         {e["id"]: e for e in previous.get("expenseItems") or []},
     )
     return parsed
-
-
-def maybe_reload_excel() -> bool:
-    """If operating.xlsx is newer than our last write, parse it into STATE."""
-    global STATE, _last_excel_write
-    if _excel_busy or _excel_write_lock.locked():
-        return False  # our own write is pending or running; the file is not an outside edit
-    path = operating_path()
-    if not path.exists():
-        return False
-    mtime = path.stat().st_mtime
-    if mtime <= _last_excel_write + 0.05:
-        return False
-    try:
-        parsed = parse_workbook(path)
-    except Exception:
-        return False
-    with _state_lock:
-        parsed = keep_live_excel_from_overwriting_ui(parsed, STATE)
-        STATE = parsed
-        write_json_unlocked()
-    _last_excel_write = mtime
-    schedule_excel_write()
-    return True
 
 
 def find_pooja(state, pid):
@@ -2486,7 +2463,11 @@ def state_for_export(state: dict) -> dict:
 # --- Combine Data -------------------------------------------------------------
 
 def take_backup(tag: str) -> list:
-    """Write a timestamped copy of the current books (Excel + JSON) into data/backups."""
+    """1.2.0: a timestamped SQLite backup (backup API) of the live DB into data/backups. Without a Store
+    (old callers / tests) it still writes the JSON + Excel copy."""
+    if STORE is not None and STORE.conn is not None:
+        name = STORE.backup_now(tag)
+        return [name] if name else []
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     folder = data_dir() / "backups"
     folder.mkdir(exist_ok=True)
@@ -2667,6 +2648,1192 @@ def merge_states(cur: dict, other: dict):
     return merged, summary
 
 
+# ===== SQLITE STORE (1.2.0) =====
+# data/temple.db is the only live store (contract: docs/SQLITE_1_2.md). The in-memory STATE keeps the shape the
+# app always used; every change goes to SQLite (one transaction) and STATE together, under _state_lock.
+# Row dicts published in STATE / DRAFTS are never mutated afterwards (replaced instead), so a reply can be
+# serialised after the lock is released.
+
+SCHEMA_VERSION = 1
+EXCEL_DEBOUNCE = 60.0        # seconds after the last edit before operating.xlsx is rebuilt
+BACKUP_INTERVAL = 600.0      # at most one rolling DB backup per 10 minutes while editing
+BACKUP_KEEP = 5
+DAILY_EXCEL_KEEP_DAYS = 30
+SLOW_MS = 500
+DRAFTS = {"orders": {}, "expenses": {}, "donations": {}}
+STORE = None
+_META_KEYS = ("schema", "migrated_from", "migrated_at")
+_NO_PAGE_FIELDS = ("id", "pos", "draft", "receiptNo")   # the server decides these on /api/ops
+
+UPGRADE = {"upgrading": False, "phase": "idle", "done": 0, "total": 0, "message": "", "error": "", "source": "none"}
+_upgrade_lock = threading.Lock()
+
+
+def upgrade_status() -> dict:
+    with _upgrade_lock:
+        return dict(UPGRADE)
+
+
+def _upg(**kw) -> None:
+    with _upgrade_lock:
+        UPGRADE.update(kw)
+
+
+def log_path() -> Path:
+    forced = os.environ.get("TEMPLE_LOG_FILE")  # tests only
+    if forced:
+        return Path(forced)
+    return app_dir() / "temple.log"
+
+
+def log_line(text: str) -> None:
+    for path in (log_path(), Path.home() / "Library" / "Logs" / "temple-accounts.log"):
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as f:
+                f.write(f"{now_iso()} {text}\n")
+            return
+        except OSError:
+            continue
+
+
+def slow_log(name: str, seconds: float) -> None:
+    """Append `slow <name> <ms>` to temple.log when a step took over 500 ms."""
+    ms = seconds * 1000.0
+    if ms > SLOW_MS:
+        log_line(f"slow {name} {int(ms)}")
+
+
+class StoreError(Exception):
+    """A rule violation: nothing of the batch is applied. `op` is the index of the offending op."""
+
+    def __init__(self, message: str, op=None):
+        super().__init__(message)
+        self.op = op
+
+
+# (state key, column, type, default). types: t text, i int, r real, b bool
+_DATA_KINDS = ("orders", "expenses", "donations")
+_MASTER_KINDS = ("poojas", "expenseItems", "donationTypes")
+KINDS = {
+    "orders": {"table": "orders", "ref": ("poojaId", "pooja_id"), "fields": [
+        ("date", "date", "t", ""), ("receiptNo", "receipt_no", "i", 0), ("poojaId", "pooja_id", "t", ""),
+        ("periodStart", "period_start", "t", ""), ("periodEnd", "period_end", "t", ""),
+        ("amount", "amount", "r", 0.0), ("name", "name", "t", ""), ("nameMl", "name_ml", "t", ""),
+        ("nakshathra", "nakshathra", "t", ""), ("paymentMode", "payment_mode", "t", ""),
+        ("refNumber", "ref_number", "t", ""), ("poojaName", "pooja_name", "t", ""),
+        ("poojaNameMl", "pooja_name_ml", "t", ""), ("frequency", "frequency", "t", ""),
+        ("amountOverridden", "amount_overridden", "b", False)]},
+    "expenses": {"table": "expenses", "ref": ("itemId", "item_id"), "fields": [
+        ("date", "date", "t", ""), ("itemId", "item_id", "t", ""), ("amount", "amount", "r", 0.0),
+        ("person", "person", "t", ""), ("personMl", "person_ml", "t", ""), ("remarks", "remarks", "t", ""),
+        ("paymentMode", "payment_mode", "t", ""), ("itemName", "item_name", "t", ""),
+        ("itemNameMl", "item_name_ml", "t", ""), ("amountOverridden", "amount_overridden", "b", False)]},
+    "donations": {"table": "donations", "ref": ("typeId", "type_id"), "fields": [
+        ("date", "date", "t", ""), ("receiptNo", "receipt_no", "i", 0), ("typeId", "type_id", "t", ""),
+        ("amount", "amount", "r", 0.0), ("name", "name", "t", ""), ("nameMl", "name_ml", "t", ""),
+        ("nakshathra", "nakshathra", "t", ""), ("paymentMode", "payment_mode", "t", ""),
+        ("refNumber", "ref_number", "t", ""), ("remarks", "remarks", "t", ""),
+        ("typeName", "type_name", "t", ""), ("typeNameMl", "type_name_ml", "t", "")]},
+    "poojas": {"table": "poojas", "fields": [
+        ("name", "name", "t", ""), ("nameMl", "name_ml", "t", ""), ("frequency", "frequency", "t", "day"),
+        ("price", "price", "r", 0.0), ("variable", "variable", "b", False),
+        ("duplicatesAllowed", "duplicates_allowed", "b", True)]},
+    "expenseItems": {"table": "expense_items", "fields": [
+        ("name", "name", "t", ""), ("nameMl", "name_ml", "t", ""), ("price", "price", "r", 0.0),
+        ("variable", "variable", "b", True)]},
+    "donationTypes": {"table": "donation_types", "fields": [
+        ("name", "name", "t", ""), ("nameMl", "name_ml", "t", "")]},
+}
+for _k, _spec in KINDS.items():
+    _spec["keys"] = [f[0] for f in _spec["fields"]]
+    _spec["cols"] = [f[1] for f in _spec["fields"]]
+    _spec["types"] = {f[0]: f[2] for f in _spec["fields"]}
+    _spec["defaults"] = {f[0]: f[3] for f in _spec["fields"]}
+    _spec["data"] = _k in _DATA_KINDS
+_SQL_TYPE = {"t": "TEXT NOT NULL DEFAULT ''", "i": "INTEGER NOT NULL DEFAULT 0",
+             "r": "REAL NOT NULL DEFAULT 0", "b": "INTEGER NOT NULL DEFAULT 0"}
+_APPLY_KINDS = {"pooja": ("poojas", "orders", "poojaId"), "expenseItem": ("expenseItems", "expenses", "itemId"),
+                "donationType": ("donationTypes", "donations", "typeId")}
+_REF_MASTER = {"orders": "poojas", "expenses": "expenseItems", "donations": "donationTypes"}
+
+
+def _row_complete(kind: str, row: dict) -> bool:
+    fn = globals().get("row_complete") or _row_complete_fallback
+    return bool(fn(kind, row))
+
+
+def _row_complete_fallback(kind: str, row: dict) -> bool:
+    if kind == "orders":
+        return bool(row.get("date") and row.get("poojaId") and row.get("paymentMode"))
+    if kind == "donations":
+        return bool(row.get("date") and row.get("paymentMode"))
+    if kind == "expenses":
+        return bool(row.get("date") and row.get("itemId") and row.get("person") and row.get("remarks"))
+    return True
+
+
+def _snapshot_fill_fallback(state: dict) -> dict:
+    """Used until agent SNAP's snapshot_fill is merged: copy name/frequency/amountOverridden onto rows."""
+    for kind, mkind, rkey, fields in (
+            ("orders", "poojas", "poojaId", (("poojaName", "name"), ("poojaNameMl", "nameMl"), ("frequency", "frequency"))),
+            ("expenses", "expenseItems", "itemId", (("itemName", "name"), ("itemNameMl", "nameMl"))),
+            ("donations", "donationTypes", "typeId", (("typeName", "name"), ("typeNameMl", "nameMl")))):
+        masters = {m["id"]: m for m in state.get(mkind) or []}
+        for r in state.get(kind) or []:
+            m = masters.get(r.get(rkey))
+            if m is None:
+                continue
+            for rk, mk in fields:
+                if not as_str(r.get(rk)):
+                    r[rk] = m.get(mk) or ""
+            if kind != "donations" and "amountOverridden" not in r:
+                r["amountOverridden"] = abs(as_float(r.get("amount")) - as_float(m.get("price"))) > 0.005
+    return state
+
+
+def _snapshot_fill(state: dict) -> dict:
+    fn = globals().get("snapshot_fill") or _snapshot_fill_fallback
+    out = fn(state)
+    return out if isinstance(out, dict) else state
+
+
+def _apply_fallback(state, kind, master_id, date_from, date_to, overwrite_overridden, commit):
+    """Used until agent SNAP's apply_to_existing is merged. Same contract: rows are changed in place only
+    when commit is True; returns (changed_rows, skipped_count)."""
+    mkind, rkind, ref = _APPLY_KINDS[kind]
+    master = next((m for m in state[mkind] if m["id"] == master_id), None)
+    if master is None:
+        return [], 0
+    changed, skipped = [], 0
+    for r in state[rkind]:
+        d = (r.get("date") or "")[:10]
+        if r.get(ref) != master_id or not (date_from <= d <= date_to):
+            continue
+        if kind != "donationType" and r.get("amountOverridden") and not overwrite_overridden:
+            skipped += 1
+            continue
+        want = {}
+        if kind == "pooja":
+            want = {"poojaName": master.get("name", ""), "poojaNameMl": master.get("nameMl", ""),
+                    "frequency": master.get("frequency", ""), "amount": as_float(master.get("price")),
+                    "amountOverridden": False}
+        elif kind == "expenseItem":
+            want = {"itemName": master.get("name", ""), "itemNameMl": master.get("nameMl", ""),
+                    "amount": as_float(master.get("price")), "amountOverridden": False}
+        else:
+            want = {"typeName": master.get("name", ""), "typeNameMl": master.get("nameMl", "")}
+        if any(r.get(k) != v for k, v in want.items() if k != "amountOverridden") or \
+                (r.get("amountOverridden") and "amountOverridden" in want):
+            changed.append(r)
+            if commit:
+                r.update(want)
+    return changed, skipped
+
+
+def _apply_to_existing(*args):
+    return (globals().get("apply_to_existing") or _apply_fallback)(*args)
+
+
+def _coerce(kind: str, key: str, value):
+    typ = KINDS[kind]["types"][key]
+    if typ == "t":
+        if key in ("name", "person") and KINDS[kind]["data"]:
+            return person_stored(value)
+        return as_str(value)
+    if typ == "i":
+        try:
+            return int(as_float(value))
+        except (TypeError, ValueError, OverflowError):
+            return 0
+    if typ == "r":
+        return as_float(value)
+    return as_bool(value) if not isinstance(value, bool) else value
+
+
+def _finalize_master(kind: str, row: dict) -> None:
+    fill_item_ml(row)
+    if kind == "poojas":
+        row["frequency"] = row.get("frequency") if row.get("frequency") in FREQUENCIES else "day"
+        if row["frequency"] == "one":
+            row["duplicatesAllowed"] = True
+
+
+def _draft_has_content(kind: str, row: dict) -> bool:
+    """Empty drafts (the page's untouched placeholder rows) are deleted at startup."""
+    if kind == "orders":
+        keys = ("poojaId", "name", "nameMl", "nakshathra", "refNumber", "poojaName")
+    elif kind == "expenses":
+        keys = ("itemId", "person", "personMl", "remarks", "itemName")
+    else:
+        keys = ("typeId", "name", "nameMl", "nakshathra", "refNumber", "remarks", "typeName")
+    return any(as_str(row.get(k)) for k in keys) or abs(as_float(row.get("amount"))) > 0.004 and kind != "orders"
+
+
+def _is_small_id(sid: str) -> bool:
+    return bool(re.fullmatch(r"[1-9]\d{0,9}", sid))
+
+
+def _jdump(v) -> str:
+    return json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+
+
+class Store:
+    def __init__(self, db_file=None):
+        self.path = Path(db_file) if db_file else data_dir() / "temple.db"
+        self.root = self.path.parent
+        self.conn = None
+        self.state = None
+        self.drafts = {k: {} for k in _DATA_KINDS}
+        self.idx = {k: {} for k in KINDS}       # kind -> {id: row dict} for every row (drafts included)
+        self.is_draft = {k: set() for k in _DATA_KINDS}
+        self.clashes = {}
+        self.dirty = False                      # edits since the last DB backup
+        self._last_backup = 0.0
+        self._backup_thread = None
+        self._hook = None                       # tests: called with a stage name during migration
+        self.thread = None
+
+    # ---- connection / schema -------------------------------------------------
+    @property
+    def backups(self) -> Path:
+        d = self.root / "backups"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def _connect(self, path=None, wal=True):
+        c = sqlite3.connect(str(path or self.path), check_same_thread=False, isolation_level=None, timeout=30)
+        c.row_factory = sqlite3.Row
+        if wal:
+            c.execute("PRAGMA journal_mode=WAL")
+        c.execute("PRAGMA synchronous=FULL")
+        return c
+
+    @staticmethod
+    def _create_schema(c) -> None:
+        c.execute("CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT)")
+        for kind, spec in KINDS.items():
+            cols = "".join(f", {col} {_SQL_TYPE[typ]}" for _k, col, typ, _d in spec["fields"])
+            draft = ", draft INTEGER NOT NULL DEFAULT 0" if spec["data"] else ""
+            t = spec["table"]
+            c.execute(f"CREATE TABLE IF NOT EXISTS {t}(id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                      f"pos REAL NOT NULL DEFAULT 0{draft}{cols}, extra TEXT NOT NULL DEFAULT '')")
+            c.execute(f"CREATE INDEX IF NOT EXISTS {t}_pos ON {t}(pos)")
+            if spec["data"]:
+                c.execute(f"CREATE INDEX IF NOT EXISTS {t}_date ON {t}(date)")
+                c.execute(f"CREATE INDEX IF NOT EXISTS {t}_draft ON {t}(draft)")
+                ref = spec.get("ref")
+                if ref:
+                    c.execute(f"CREATE INDEX IF NOT EXISTS {t}_{ref[1]} ON {t}({ref[1]})")
+                if "receipt_no" in spec["cols"]:
+                    c.execute(f"CREATE INDEX IF NOT EXISTS {t}_receipt ON {t}(receipt_no)")
+        c.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+    def ensure_open(self):
+        """Open (creating an empty schema if needed). Used on the first create/import of a fresh install."""
+        with _state_lock:
+            if self.conn is None:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                self.conn = self._connect()
+                self._create_schema(self.conn)
+                if self._meta_get(self.conn, "schema") is None:
+                    self.conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('schema', ?)",
+                                      (_jdump(SCHEMA_VERSION),))
+            return self.conn
+
+    def close(self) -> None:
+        with _state_lock:
+            if self.conn is not None:
+                try:
+                    self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                except sqlite3.Error:
+                    pass
+                self.conn.close()
+                self.conn = None
+
+    @staticmethod
+    def _meta_get(c, key):
+        try:
+            r = c.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        except sqlite3.Error:
+            return None
+        return None if r is None else json.loads(r[0])
+
+    # ---- row <-> dict --------------------------------------------------------
+    @staticmethod
+    def _row_dict(kind: str, r):
+        spec = KINDS[kind]
+        d = {"id": str(r["id"]), "pos": r["pos"]}
+        for key, col, typ, _dflt in spec["fields"]:
+            v = r[col]
+            d[key] = bool(v) if typ == "b" else v
+        if r["extra"]:
+            try:
+                for k, v in json.loads(r["extra"]).items():
+                    d.setdefault(k, v)
+            except ValueError:
+                pass
+        draft = bool(r["draft"]) if spec["data"] else False
+        return d, draft
+
+    @staticmethod
+    def _row_values(kind: str, row: dict):
+        spec = KINDS[kind]
+        vals = []
+        for key, _col, typ, dflt in spec["fields"]:
+            v = row.get(key, dflt)
+            if typ == "b":
+                v = 1 if v else 0
+            vals.append(v)
+        extra = {k: v for k, v in row.items() if k not in spec["types"] and k not in ("id", "pos", "draft")}
+        return vals, (_jdump(extra) if extra else "")
+
+    def _insert_row(self, c, kind: str, row: dict, draft: bool, pos: float, rid=None) -> int:
+        spec = KINDS[kind]
+        vals, extra = self._row_values(kind, row)
+        cols = ["pos"] + (["draft"] if spec["data"] else []) + spec["cols"] + ["extra"]
+        params = [pos] + ([1 if draft else 0] if spec["data"] else []) + vals + [extra]
+        if rid is not None:
+            cols.insert(0, "id")
+            params.insert(0, int(rid))
+        cur = c.execute(f"INSERT INTO {spec['table']}({','.join(cols)}) VALUES({','.join('?' * len(cols))})", params)
+        return cur.lastrowid
+
+    def _update_row(self, c, kind: str, rid: int, row: dict, draft: bool) -> None:
+        spec = KINDS[kind]
+        vals, extra = self._row_values(kind, row)
+        sets = spec["cols"] + ["extra"] + (["draft"] if spec["data"] else [])
+        params = vals + [extra] + ([1 if draft else 0] if spec["data"] else []) + [rid]
+        c.execute(f"UPDATE {spec['table']} SET {','.join(f'{col}=?' for col in sets)} WHERE id=?", params)
+
+    def _fetch(self, c, kind: str, rid):
+        r = c.execute(f"SELECT * FROM {KINDS[kind]['table']} WHERE id=?", (rid,)).fetchone()
+        return None if r is None else self._row_dict(kind, r)
+
+    # ---- loading -------------------------------------------------------------
+    def _read_settings(self, c) -> dict | None:
+        out = {}
+        for r in c.execute("SELECT key, value FROM settings"):
+            if r["key"] in _META_KEYS:
+                continue
+            try:
+                out[r["key"]] = json.loads(r["value"])
+            except ValueError:
+                continue
+        if "nextReceipt" not in out:
+            return None  # an empty DB: the app still has to be set up (Create / Use existing)
+        base = seed_state()["settings"]
+        base.update(out)
+        return base
+
+    def load_state(self, purge_empty_drafts: bool = False):
+        """Read everything from SQLite into STATE / DRAFTS. Startup passes purge_empty_drafts=True (untouched
+        placeholder rows are deleted). Returns STATE or None."""
+        with _state_lock:
+            t0 = time.time()
+            c = self.conn
+            if c is None:
+                self._publish(None)
+                return None
+            settings = self._read_settings(c)
+            if settings is None:
+                self._publish(None)
+                return None
+            if purge_empty_drafts:
+                c.execute("BEGIN IMMEDIATE")
+                try:
+                    for kind in _DATA_KINDS:
+                        for r in c.execute(f"SELECT * FROM {KINDS[kind]['table']} WHERE draft=1").fetchall():
+                            d, _ = self._row_dict(kind, r)
+                            if not _draft_has_content(kind, d):
+                                c.execute(f"DELETE FROM {KINDS[kind]['table']} WHERE id=?", (r["id"],))
+                    c.execute("COMMIT")
+                except BaseException:
+                    c.execute("ROLLBACK")
+                    raise
+            for kind in KINDS:
+                self.idx[kind] = {}
+            for kind in _DATA_KINDS:
+                self.is_draft[kind] = set()
+            for kind, spec in KINDS.items():
+                for r in c.execute(f"SELECT * FROM {spec['table']} ORDER BY pos, id"):
+                    d, draft = self._row_dict(kind, r)
+                    self.idx[kind][d["id"]] = d
+                    if draft:
+                        self.is_draft[kind].add(d["id"])
+            state = {"settings": settings, "updatedAt": now_iso()}
+            for kind in KINDS:
+                state[kind] = []
+            self.state = state
+            for kind in KINDS:
+                self._rebuild(kind)
+            self.clashes = self._compute_clashes()
+            self._publish(state)
+            slow_log("load", time.time() - t0)
+            return state
+
+    def _rebuild(self, kind: str) -> None:
+        rows = self.idx[kind].values()
+        if kind in _DATA_KINDS:
+            bad = self.is_draft[kind]
+            self.state[kind] = sorted((r for r in rows if r["id"] not in bad), key=lambda r: (r["pos"], int(r["id"])))
+            self.drafts[kind] = {i: self.idx[kind][i] for i in bad if i in self.idx[kind]}
+        else:
+            self.state[kind] = sorted(rows, key=lambda r: (master_sort_key(r), int(r["id"])))
+
+    def _publish(self, state) -> None:
+        global STATE, DRAFTS
+        STATE = state
+        DRAFTS = self.drafts
+
+    def _compute_clashes(self) -> dict:
+        try:
+            return {oid: partner["id"] for oid, partner in clash_partners(self.state).items()}
+        except Exception:
+            return {}
+
+    def page_state(self) -> dict:
+        """STATE plus the drafts (marked "draft": true), arrays in sheet order. For bootstrap and GET /api/state."""
+        with _state_lock:
+            out = dict(self.state)
+            for kind in _DATA_KINDS:
+                if self.is_draft[kind]:
+                    rows = list(self.state[kind])
+                    for i in self.is_draft[kind]:
+                        if i in self.idx[kind]:
+                            rows.append(dict(self.idx[kind][i], draft=True))
+                    rows.sort(key=lambda r: (r["pos"], int(r["id"])))
+                    out[kind] = rows
+            return out
+
+    # ---- helpers for ops -----------------------------------------------------
+    def _master_row(self, c, kind: str, rid):
+        if not _is_small_id(as_str(rid)):
+            return None
+        got = self._fetch(c, kind, int(rid))
+        return got[0] if got else None
+
+    def _check_unique(self, c, kind: str, row: dict, own_id=None) -> None:
+        label = {"poojas": "Pooja", "expenseItems": "Expense item", "donationTypes": "Donation type"}[kind]
+        name = as_str(row.get("name")).lower()
+        ml = as_str(row.get("nameMl"))
+        for r in c.execute(f"SELECT id, name, name_ml FROM {KINDS[kind]['table']}"):
+            if own_id is not None and r["id"] == own_id:
+                continue
+            if name and r["name"].lower() == name:
+                raise StoreError(f"{label} names must be unique.")
+            if ml and r["name_ml"] == ml:
+                raise StoreError(f"{label} names must be unique.")
+
+    def _next_pos(self, c, kind: str, after) -> tuple[float, bool]:
+        """Position for a new row 'below' `after` (None/unknown = at the end). Returns (pos, renumbered)."""
+        t = KINDS[kind]["table"]
+        renum = False
+        row = c.execute(f"SELECT pos FROM {t} WHERE id=?", (int(after),)).fetchone() \
+            if after is not None and _is_small_id(as_str(after)) else None
+        if row is None:
+            top = c.execute(f"SELECT MAX(pos) FROM {t}").fetchone()[0]
+            return (top or 0.0) + 1.0, False
+        p = row[0]
+        nxt = c.execute(f"SELECT MIN(pos) FROM {t} WHERE pos > ?", (p,)).fetchone()[0]
+        if nxt is None:
+            return p + 1.0, False
+        if nxt - p < 1e-6:  # gaps exhausted: renumber the whole table, then ask again
+            ids = [r[0] for r in c.execute(f"SELECT id FROM {t} ORDER BY pos, id")]
+            for n, rid in enumerate(ids, 1):
+                c.execute(f"UPDATE {t} SET pos=? WHERE id=?", (float(n), rid))
+            renum = True
+            p = c.execute(f"SELECT pos FROM {t} WHERE id=?", (int(after),)).fetchone()[0]
+            nxt = c.execute(f"SELECT MIN(pos) FROM {t} WHERE pos > ?", (p,)).fetchone()[0]
+            if nxt is None:
+                return p + 1.0, True
+        return (p + nxt) / 2.0, renum
+
+    def _assign_receipt(self, c) -> int:
+        n = int(self._meta_get(c, "nextReceipt") or 1)
+        top = max(c.execute("SELECT COALESCE(MAX(receipt_no),0) FROM orders").fetchone()[0],
+                  c.execute("SELECT COALESCE(MAX(receipt_no),0) FROM donations").fetchone()[0])
+        n = max(n, top + 1)
+        c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('nextReceipt', ?)", (_jdump(n + 1),))
+        return n
+
+    def _snapshot_fields(self, c, kind: str, row: dict, explicit: dict, prev: dict | None) -> None:
+        """Server-decided snapshot of the picked master (+ amountOverridden), see contract section 1."""
+        ref = KINDS[kind]["ref"][0]
+        names = {"orders": ("poojaName", "poojaNameMl"), "expenses": ("itemName", "itemNameMl"),
+                 "donations": ("typeName", "typeNameMl")}[kind]
+        master = self._master_row(c, _REF_MASTER[kind], row.get(ref))
+        if master is None:
+            return
+        repicked = prev is None or row.get(ref) != prev.get(ref)
+        if repicked and not any(k in explicit for k in names):
+            row[names[0]] = master.get("name", "")
+            row[names[1]] = master.get("nameMl", "")
+            if kind == "orders":
+                row["frequency"] = master.get("frequency", "")
+        if kind == "donations":
+            return
+        if repicked and "amount" not in explicit:
+            row["amount"] = as_float(master.get("price"))   # picking an item resets the amount to its price
+            if "amountOverridden" not in explicit:
+                row["amountOverridden"] = False
+        elif "amount" in explicit and "amountOverridden" not in explicit:
+            row["amountOverridden"] = abs(as_float(row.get("amount")) - as_float(master.get("price"))) > 0.005
+
+    # ---- ops -----------------------------------------------------------------
+    def _resolve(self, raw, tmap: dict):
+        s = as_str(raw)
+        return tmap.get(s, s)
+
+    def _do_op(self, c, op, tmap, touched, renum, new_ids) -> None:
+        if not isinstance(op, dict):
+            raise StoreError("Each op must be an object.")
+        name = op.get("op")
+        if name == "settings":
+            fields = op.get("fields")
+            if not isinstance(fields, dict):
+                raise StoreError("settings needs fields.")
+            cur = self._read_settings(c) or seed_state()["settings"]
+            merged = dict(cur)
+            for k, v in fields.items():
+                if k in cur and k != "nextReceipt":
+                    merged[k] = v
+            norm = normalize_state({"settings": merged})["settings"]
+            norm["nextReceipt"] = cur["nextReceipt"]
+            for k, v in norm.items():
+                if _jdump(v) != _jdump(cur.get(k)):
+                    c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES(?,?)", (k, _jdump(v)))
+            touched["settings"] = True
+            return
+        kind = op.get("kind")
+        if name not in ("insert", "update", "delete"):
+            raise StoreError(f"Unknown op '{name}'.")
+        if kind not in KINDS:
+            raise StoreError(f"Unknown kind '{kind}'.")
+        spec = KINDS[kind]
+        if name == "insert":
+            raw = op.get("row") or {}
+            if not isinstance(raw, dict):
+                raise StoreError("insert needs a row object.")
+            row = dict(spec["defaults"])
+            explicit = {}
+            for k, v in raw.items():
+                if k in _NO_PAGE_FIELDS:
+                    continue
+                if k in spec["types"]:
+                    if spec.get("ref") and k == spec["ref"][0]:
+                        v = self._resolve(v, tmap)   # a master inserted earlier in this same batch
+                    row[k] = explicit[k] = _coerce(kind, k, v)
+                else:
+                    row[k] = v
+            if not spec["data"]:
+                _finalize_master(kind, row)
+                self._check_unique(c, kind, row)
+                pos, rn = self._next_pos(c, kind, None)
+                rid = self._insert_row(c, kind, row, False, pos)
+                draft = False
+            else:
+                self._snapshot_fields(c, kind, row, explicit, None)
+                draft = not _row_complete(kind, row)
+                if not draft and "receipt_no" in spec["cols"]:
+                    row["receiptNo"] = self._assign_receipt(c)
+                after = self._resolve(op.get("after"), tmap) if op.get("after") not in (None, "") else None
+                pos, rn = self._next_pos(c, kind, after)
+                rid = self._insert_row(c, kind, row, draft, pos)
+            if rn:
+                renum.add(kind)
+            tmp = as_str(op.get("tmp"))
+            if tmp:
+                tmap[tmp] = str(rid)
+                new_ids[tmp] = str(rid)
+            touched[(kind, str(rid))] = True
+            return
+        rid_s = self._resolve(op.get("id"), tmap)
+        if not _is_small_id(rid_s):
+            raise StoreError("Missing or invalid id.")
+        rid = int(rid_s)
+        if name == "delete":
+            c.execute(f"DELETE FROM {spec['table']} WHERE id=?", (rid,))
+            touched[(kind, rid_s)] = True
+            return
+        fields = op.get("fields")
+        if not isinstance(fields, dict):
+            raise StoreError("update needs fields.")
+        got = self._fetch(c, kind, rid)
+        if got is None:
+            raise StoreError("Row not found.")
+        prev, was_draft = got
+        row = dict(prev)
+        explicit = {}
+        for k, v in fields.items():
+            if k in _NO_PAGE_FIELDS:
+                continue
+            if k in spec["types"]:
+                if spec.get("ref") and k == spec["ref"][0]:
+                    v = self._resolve(v, tmap)
+                row[k] = explicit[k] = _coerce(kind, k, v)
+            else:
+                row[k] = v
+        if not spec["data"]:
+            _finalize_master(kind, row)
+            self._check_unique(c, kind, row, own_id=rid)
+            self._update_row(c, kind, rid, row, False)
+        else:
+            self._snapshot_fields(c, kind, row, explicit, prev)
+            draft = not _row_complete(kind, row)
+            if not draft and "receipt_no" in spec["cols"] and not row.get("receiptNo"):
+                row["receiptNo"] = self._assign_receipt(c)
+            self._update_row(c, kind, rid, row, draft)
+        touched[(kind, rid_s)] = True
+
+    def apply_ops(self, ops) -> dict:
+        """POST /api/ops: ONE SQLite transaction; STATE changes only if the whole batch succeeds."""
+        if not isinstance(ops, list):
+            raise StoreError("ops must be a list.")
+        t0 = time.time()
+        with _state_lock:
+            if self.conn is None or self.state is None:
+                raise StoreError("not set up")
+            c = self.conn
+            touched, renum, tmap, new_ids = {}, set(), {}, {}
+            c.execute("BEGIN IMMEDIATE")
+            try:
+                for i, op in enumerate(ops):
+                    try:
+                        self._do_op(c, op, tmap, touched, renum, new_ids)
+                    except StoreError as err:
+                        raise StoreError(str(err), i)
+                c.execute("COMMIT")
+            except BaseException:
+                try:
+                    c.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+                raise
+            reply = self._refresh_after_commit(touched, renum)
+            reply["ids"] = new_ids
+            self.dirty = True
+        schedule_excel_write()
+        self.maybe_backup()
+        slow_log("ops", time.time() - t0)
+        return reply
+
+    def _refresh_after_commit(self, touched: dict, renum: set) -> dict:
+        """Bring STATE / DRAFTS in line with the committed DB rows (only the touched ones)."""
+        c = self.conn
+        kinds = set()
+        rows_out = {k: {} for k in _DATA_KINDS}
+        for key in touched:
+            if key == "settings":
+                continue
+            kind, rid = key
+            kinds.add(kind)
+            if kind in renum:
+                continue
+            got = self._fetch(c, kind, int(rid))
+            if got is None:
+                self.idx[kind].pop(rid, None)
+                if kind in _DATA_KINDS:
+                    self.is_draft[kind].discard(rid)
+            else:
+                d, draft = got
+                self.idx[kind][rid] = d
+                if kind in _DATA_KINDS:
+                    (self.is_draft[kind].add if draft else self.is_draft[kind].discard)(rid)
+        for kind in renum:  # positions of every row changed: reload that table
+            self.idx[kind] = {}
+            if kind in _DATA_KINDS:
+                self.is_draft[kind] = set()
+            for r in c.execute(f"SELECT * FROM {KINDS[kind]['table']} ORDER BY pos, id"):
+                d, draft = self._row_dict(kind, r)
+                self.idx[kind][d["id"]] = d
+                if draft:
+                    self.is_draft[kind].add(d["id"])
+        for kind in kinds:
+            self._rebuild(kind)
+        if "settings" in touched or any(k in _DATA_KINDS and k in kinds for k in kinds):
+            st = self._read_settings(c)
+            if st is not None:
+                self.state["settings"] = st
+        self.state["updatedAt"] = now_iso()
+        if "orders" in kinds or "poojas" in kinds:
+            self.clashes = self._compute_clashes()
+        reply = {"ok": True, "rows": {}, "masters": {}, "settings": self.state["settings"],
+                 "clashes": dict(self.clashes), "meta": public_meta()}
+        for key in touched:
+            if key == "settings":
+                continue
+            kind, rid = key
+            if kind in _DATA_KINDS and rid in self.idx[kind]:
+                row = dict(self.idx[kind][rid], draft=rid in self.is_draft[kind])
+                reply["rows"].setdefault(kind, {})[rid] = row
+        for kind in kinds:
+            if kind in _MASTER_KINDS:
+                reply["masters"][kind] = list(self.state[kind])
+        return reply
+
+    # ---- whole-state replace (PUT /api/state, create, import, combine) ---------
+    def replace_all(self, state: dict, keep_drafts: bool = False) -> dict:
+        """Replace everything in ONE transaction. Rows flagged "draft": true become drafts. Numeric string ids
+        (1..9999999999) are kept, anything else gets a fresh integer id and references are remapped.
+        Returns {kind: {old id: new id}} for ids that changed. STATE / DRAFTS are rebuilt from the DB."""
+        t0 = time.time()
+        with _state_lock:
+            c = self.ensure_open()
+            reserved = {k: {int(i) for i in self.is_draft[k]} for k in _DATA_KINDS} if keep_drafts else {}
+            c.execute("BEGIN IMMEDIATE")
+            try:
+                idmap = self._write_state(c, state, keep_drafts, reserved)
+                c.execute("COMMIT")
+            except BaseException:
+                try:
+                    c.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+                raise
+            self.load_state()
+            self.dirty = True
+        schedule_excel_write()
+        slow_log("replace_all", time.time() - t0)
+        return idmap
+
+    def _write_state(self, c, state: dict, keep_drafts: bool, reserved: dict, progress=None,
+                     renumber: bool = False) -> dict:
+        idmap = {}
+        for kind in _MASTER_KINDS + (() if keep_drafts else _DATA_KINDS):
+            c.execute(f"DELETE FROM {KINDS[kind]['table']}")
+        if keep_drafts:
+            for kind in _DATA_KINDS:
+                c.execute(f"DELETE FROM {KINDS[kind]['table']} WHERE draft=0")
+        for k in [r[0] for r in c.execute("SELECT key FROM settings")]:
+            if k not in _META_KEYS:
+                c.execute("DELETE FROM settings WHERE key=?", (k,))
+        remap = {}
+        for kind in _MASTER_KINDS:
+            remap[kind] = self._insert_many(c, kind, state.get(kind) or [], set(), idmap, progress, renumber)
+        refkinds = {"orders": ("poojas", "poojaId"), "expenses": ("expenseItems", "itemId"),
+                    "donations": ("donationTypes", "typeId")}
+        for kind in _DATA_KINDS:
+            mk, rk = refkinds[kind]
+            rows = []
+            for r in state.get(kind) or []:
+                r = dict(r)
+                r[rk] = remap[mk].get(as_str(r.get(rk)), as_str(r.get(rk)))
+                rows.append(r)
+            self._insert_many(c, kind, rows, reserved.get(kind, set()), idmap, progress, renumber)
+        settings = dict(seed_state()["settings"])
+        settings.update(state.get("settings") or {})
+        for k, v in settings.items():
+            c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES(?,?)", (k, _jdump(v)))
+        if self._meta_get(c, "schema") is None:
+            c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('schema', ?)", (_jdump(SCHEMA_VERSION),))
+        return idmap
+
+    def _insert_many(self, c, kind, rows, reserved, idmap, progress, renumber=False) -> dict:
+        """Insert rows in sheet order (pos = position). Returns {old id: new id string}."""
+        spec = KINDS[kind]
+        used = set(reserved)
+        plan = []
+        for n, r in enumerate(rows):
+            sid = as_str(r.get("id"))
+            if renumber:
+                plan.append(n + 1)
+            elif _is_small_id(sid) and int(sid) not in used:
+                used.add(int(sid))
+                plan.append(int(sid))
+            else:
+                plan.append(None)
+        if self._hook:
+            self._hook(f"before:{kind}")
+        out = {}
+        for fixed_pass in (True, False):  # explicit ids first, so auto ids can never collide with them
+            for n, r in enumerate(rows):
+                if (plan[n] is not None) != fixed_pass:
+                    continue
+                clean = dict(spec["defaults"])
+                for k, v in r.items():
+                    if k in spec["types"]:
+                        clean[k] = _coerce(kind, k, v)
+                    elif k not in ("id", "pos", "draft"):
+                        clean[k] = v
+                draft = bool(r.get("draft")) and spec["data"]
+                rid = self._insert_row(c, kind, clean, draft, float(n + 1), plan[n])
+                old = as_str(r.get("id"))
+                out[old] = str(rid)
+                if old != str(rid):
+                    idmap.setdefault(kind, {})[old] = str(rid)
+                if progress:
+                    progress()
+                if self._hook and n == len(rows) // 2:
+                    self._hook(f"mid:{kind}")
+        if self._hook:
+            self._hook(f"after:{kind}")
+        return out
+
+    # ---- apply a master's name / price to existing entries (POST /api/apply) -----
+    def apply_master(self, kind: str, master_id: str, date_from: str, date_to: str, overwrite: bool,
+                     dry_run: bool) -> dict:
+        """The HTTP route's work: dry run, or backup + ONE transaction around apply_to_existing (agent SNAP)."""
+        mkind, rkind, _ref = _APPLY_KINDS[kind]
+        t0 = time.time()
+        with _state_lock:
+            if self.state is None:
+                raise StoreError("not set up")
+            if as_str(master_id) not in self.idx[mkind]:
+                raise StoreError("Item not found.")
+            if dry_run:
+                changed, skipped = _apply_to_existing(self.state, kind, as_str(master_id), date_from, date_to,
+                                                      bool(overwrite), False)
+                return self._apply_reply(changed, skipped, True, rkind)
+        self.backup_now("before-apply")
+        with _state_lock:
+            work = dict(self.state)
+            work[rkind] = [dict(r) for r in self.state[rkind]]
+            changed, skipped = _apply_to_existing(work, kind, as_str(master_id), date_from, date_to,
+                                                  bool(overwrite), True)
+            byid = {r["id"]: r for r in work[rkind]}
+            final = {}
+            for r in changed:
+                base = dict(byid.get(r["id"], r))
+                if byid.get(r["id"]) is not r:
+                    base.update(r)
+                final[r["id"]] = base
+            c = self.conn
+            c.execute("BEGIN IMMEDIATE")
+            try:
+                for rid, row in final.items():
+                    self._update_row(c, rkind, int(rid), row, False)
+                c.execute("COMMIT")
+            except BaseException:
+                try:
+                    c.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+                raise
+            reply = self._refresh_after_commit({(rkind, rid): True for rid in final}, set())
+            self.clashes = self._compute_clashes()
+            self.dirty = True
+            out = self._apply_reply(list(final.values()), skipped, False, rkind)
+            out["rows"] = reply["rows"]
+            out["clashes"] = dict(self.clashes)
+        schedule_excel_write()
+        slow_log("apply", time.time() - t0)
+        return out
+
+    def _apply_reply(self, changed, skipped, dry, rkind) -> dict:
+        sample = [{"id": r.get("id"), "date": r.get("date"),
+                   "name": r.get("name") or r.get("person") or "", "amount": r.get("amount")}
+                  for r in list(changed)[:10]]
+        return {"ok": True, "count": len(changed), "skipped": skipped, "changes": sample,
+                "clashes": dict(self.clashes), "dryRun": dry}
+
+    # ---- startup / migration (contract section 5) ------------------------------
+    def _sources(self) -> list:
+        out = []
+        if (self.root / "operating.xlsx").exists():
+            out.append("excel")      # excel first (the user may have edited it), then the JSON copy
+        if (self.root / "state.json").exists():
+            out.append("json")
+        return out
+
+    def _db_status(self) -> str:
+        """'missing' | 'empty' (no schema meta) | 'corrupt' | 'ready'."""
+        if not self.path.exists():
+            return "missing"
+        try:
+            c = sqlite3.connect(str(self.path))
+            try:
+                row = c.execute("SELECT value FROM settings WHERE key='schema'").fetchone()
+            finally:
+                c.close()
+        except sqlite3.Error as exc:
+            return "empty" if "no such table" in str(exc) else "corrupt"
+        return "ready" if row else "empty"
+
+    def _cleanup_temp(self) -> None:
+        tmp = self.root / "temple.db.migrating"
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            try:
+                Path(str(tmp) + suffix).unlink()
+            except OSError:
+                pass
+
+    def _quarantine_db(self) -> None:
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        for suffix in ("", "-wal", "-shm"):
+            p = Path(str(self.path) + suffix)
+            if p.exists():
+                try:
+                    p.replace(Path(str(self.path) + f".corrupt_{stamp}" + suffix))
+                except OSError:
+                    pass
+
+    def needs_migration(self) -> bool:
+        status = self._db_status()
+        if status == "ready":
+            return False
+        if status == "corrupt":
+            self._quarantine_db()   # kept next to the data, never deleted
+        return bool(self._sources())
+
+    def start(self, background: bool = True) -> None:
+        """Called by main() before the window opens: load the DB, or migrate in a background thread."""
+        self._cleanup_temp()
+        if self.needs_migration():
+            _upg(upgrading=True, phase="starting", done=0, total=0, error="", source=self._sources()[0],
+                 message="Upgrading your data...")
+            if background:
+                self.thread = threading.Thread(target=self._migrate_thread, daemon=True)
+                self.thread.start()
+            else:
+                self._migrate_thread()
+        elif self._db_status() == "ready":
+            self._open_existing()
+
+    def _open_existing(self) -> None:
+        with _state_lock:
+            if self.conn is None:
+                self.conn = self._connect()
+                self._create_schema(self.conn)
+            self.load_state(purge_empty_drafts=True)
+
+    def migrate_if_needed(self) -> bool:
+        """Migrate temple.db from operating.xlsx / state.json when it is missing or empty. True if it migrated.
+        Raises MigrationFailed (old files untouched) when no source could be converted and verified."""
+        self._cleanup_temp()
+        if not self.needs_migration():
+            return False
+        self._migrate()
+        return True
+
+    def _migrate_thread(self) -> None:
+        try:
+            self.migrate_if_needed()
+            self._open_existing()
+            schedule_excel_write()
+            _upg(upgrading=False, phase="done", message="Upgrade complete.", error="")
+        except BaseException as exc:  # a fatal message for the page; the old files are untouched
+            log_line(f"migration failed: {exc}")
+            _upg(upgrading=False, phase="failed", error=str(exc) or "Upgrade failed.",
+                 message="Your data could not be upgraded.")
+
+    def _load_source(self, source: str) -> dict:
+        if source == "excel":
+            return parse_workbook(self.root / "operating.xlsx")
+        with (self.root / "state.json").open(encoding="utf-8") as f:
+            return normalize_state(json.load(f))
+
+    def _migrate(self) -> str:
+        t0 = time.time()
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        _upg(upgrading=True, phase="backup", message="Backing up your existing files...")
+        folder = self.backups / f"pre-sqlite_{stamp}"
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            for name in ("operating.xlsx", "state.json"):
+                if (self.root / name).exists():
+                    shutil.copy2(self.root / name, folder / name)
+        except OSError as exc:
+            raise MigrationFailed(f"Could not back up your files before the upgrade: {exc}")
+        errors = []
+        for source in self._sources():
+            try:
+                _upg(source=source, phase="reading", done=0, total=0,
+                     message="Reading your " + ("Excel workbook" if source == "excel" else "saved data") + "...")
+                src = self._load_source(source)
+                self._build_and_install(src, source)
+                slow_log("migration", time.time() - t0)
+                return source
+            except Exception as exc:
+                self._cleanup_temp()
+                errors.append(f"{source}: {exc}")
+                log_line(f"migration from {source} failed: {exc}")
+        raise MigrationFailed("Your data could not be upgraded (your old files are untouched). " + "; ".join(errors))
+
+    def _build_and_install(self, src: dict, source: str) -> None:
+        state = _snapshot_fill(src)
+        total = sum(len(state.get(k) or []) for k in KINDS)
+        _upg(phase="converting", total=total, done=0, message="Converting your records...")
+        tmp = self.root / "temple.db.migrating"
+        self._cleanup_temp()
+        counter = {"n": 0}
+
+        def progress():
+            counter["n"] += 1
+            if counter["n"] % 100 == 0 or counter["n"] == total:
+                _upg(done=counter["n"])
+        c = self._connect(tmp, wal=False)
+        try:
+            self._create_schema(c)
+            c.execute("BEGIN IMMEDIATE")
+            _upg(phase="writing", message="Writing the new database...")
+            self._write_state(c, state, False, {}, progress, renumber=True)
+            c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('migrated_from', ?)", (_jdump(source),))
+            c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('migrated_at', ?)", (_jdump(now_iso()),))
+            c.execute("COMMIT")
+            _upg(done=total, phase="verifying", message="Checking every record...")
+            self._verify(c, state)
+        finally:
+            c.close()
+        _upg(phase="finishing", message="Finishing up...")
+        if self.path.exists():     # an empty / unusable DB from an earlier run: its side files must not outlive it
+            for suffix in ("-wal", "-shm", "-journal"):
+                try:
+                    Path(str(self.path) + suffix).unlink()
+                except OSError:
+                    pass
+        os.replace(tmp, self.path)
+
+    @staticmethod
+    def _verify(c, state: dict) -> None:
+        def fail(what):
+            raise MigrationFailed(f"verification failed: {what}")
+        for kind, spec in KINDS.items():
+            rows = state.get(kind) or []
+            t = spec["table"]
+            n = c.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+            if n != len(rows):
+                fail(f"{kind} count {n} != {len(rows)}")
+            if "amount" in spec["types"]:
+                got = c.execute(f"SELECT COALESCE(SUM(amount),0) FROM {t}").fetchone()[0]
+                want = sum(as_float(r.get("amount")) for r in rows)
+                if abs(got - want) > 0.005:
+                    fail(f"{kind} amount sum {got} != {want}")
+            if spec["data"]:
+                ref = spec["ref"]
+                master = {"orders": "poojas", "expenses": "expense_items", "donations": "donation_types"}[kind]
+                mids = {as_str(m.get("id")) for m in state.get(_REF_MASTER[kind]) or []}
+                want = sum(1 for r in rows if as_str(r.get(ref[0])) in mids)
+                got = c.execute(f"SELECT COUNT(*) FROM {t} WHERE {ref[1]} IN (SELECT CAST(id AS TEXT) FROM {master})"
+                                ).fetchone()[0]
+                if got != want:
+                    fail(f"{kind} references {got} != {want}")
+        want = sorted(int(r.get("receiptNo") or 0) for k in ("orders", "donations") for r in state.get(k) or []
+                      if int(r.get("receiptNo") or 0))
+        got = sorted(r[0] for t in ("orders", "donations")
+                     for r in c.execute(f"SELECT receipt_no FROM {t} WHERE receipt_no<>0"))
+        if got != want:
+            fail("receipt numbers differ")
+        nxt = c.execute("SELECT value FROM settings WHERE key='nextReceipt'").fetchone()
+        if nxt is None or json.loads(nxt[0]) != int((state.get("settings") or {}).get("nextReceipt") or 1):
+            fail("nextReceipt differs")
+        if c.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            fail("integrity_check")
+
+    # ---- backups -----------------------------------------------------------------
+    def backup_now(self, tag=None):
+        """SQLite backup API copy of the live DB into data/backups. tag None = rolling temple_<ts>.db (keep 5)."""
+        with _state_lock:
+            if self.conn is None:
+                return None
+            self.dirty = False
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        base = f"{tag or 'temple'}_{stamp}"
+        dest, n = self.backups / f"{base}.db", 1
+        while dest.exists():
+            dest = self.backups / f"{base}_{n}.db"
+            n += 1
+        part = dest.with_name(dest.name + ".part")
+        src = sqlite3.connect(str(self.path))
+        dst = sqlite3.connect(str(part))
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+            src.close()
+        os.replace(part, dest)
+        if tag is None:
+            files = sorted(f for f in self.backups.glob("temple_*.db") if re.fullmatch(r"temple_\d{8}_\d{6}(_\d+)?\.db", f.name))
+            for old in files[:-BACKUP_KEEP]:
+                try:
+                    old.unlink()
+                except OSError:
+                    pass
+        return dest.name
+
+    def maybe_backup(self) -> None:
+        """Rolling backup at most every BACKUP_INTERVAL seconds while editing (runs in a thread)."""
+        now = time.time()
+        with _state_lock:
+            if now - self._last_backup < BACKUP_INTERVAL or (self._backup_thread and self._backup_thread.is_alive()):
+                return
+            self._last_backup = now
+
+            def run():
+                try:
+                    self.backup_now()
+                except Exception as exc:
+                    log_line(f"backup failed: {exc}")
+            self._backup_thread = threading.Thread(target=run, daemon=True)
+            self._backup_thread.start()
+
+
+class MigrationFailed(Exception):
+    pass
+
+
+def page_state():
+    """STATE for the page (drafts included), or plain STATE when no Store drives it."""
+    if STORE is not None and STORE.state is not None and STORE.state is STATE:
+        return STORE.page_state()
+    return STATE
+
+
+def _daily_excel_copy(path: Path) -> None:
+    """First workbook of each day is also kept as data/backups/operating_YYYYMMDD.xlsx (30 days)."""
+    try:
+        folder = data_dir() / "backups"
+        folder.mkdir(exist_ok=True)
+        dest = folder / f"operating_{datetime.now().strftime('%Y%m%d')}.xlsx"
+        if not dest.exists():
+            shutil.copyfile(path, dest)
+        cutoff = (datetime.now() - timedelta(days=DAILY_EXCEL_KEEP_DAYS)).strftime("%Y%m%d")
+        for f in folder.glob("operating_*.xlsx"):
+            m = re.fullmatch(r"operating_(\d{8})\.xlsx", f.name)
+            if m and m.group(1) < cutoff:
+                f.unlink()
+    except OSError:
+        pass
+
+
+def _final_flush() -> None:
+    """Window close / Quit: rebuild the Excel reference copy if it is stale, one last DB backup. Never raises."""
+    global _excel_timer
+    try:
+        if _excel_timer:
+            _excel_timer.cancel()
+        if STATE is not None and (_excel_busy or not operating_path().exists()):
+            write_operating_excel()
+    except Exception:
+        pass
+    try:
+        if STORE is not None and STORE.dirty:
+            STORE.backup_now()
+        if STORE is not None:
+            STORE.close()
+    except Exception as exc:
+        log_line(f"final flush: {exc}")
+
+
+def _clash_error(state: dict):
+    """The 'already booked' message for the first booking clash, or None (Export / Combine refuse on it)."""
+    partners = clash_partners(state)
+    if not partners:
+        return None
+    for o in state["orders"]:
+        other = partners.get(o["id"])
+        if other:
+            pooja = find_pooja(state, o.get("poojaId"))
+            pname = (as_str(o.get("poojaName")) or (item_label(pooja, lang_of(state)) if pooja else "")) or "Pooja"
+            return (f"{pname} is already booked for that period by "
+                    f"{person_label(other.get('name'), lang_of(state)) or 'another devotee'}.")
+    return None
+
+
+
+
+# ===== END SQLITE STORE (1.2.0) =====
+
 # --- HTTP ------------------------------------------------------------------
 
 class Handler(BaseHTTPRequestHandler):
@@ -2702,6 +3869,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.end_headers()
 
+    def _upgrading(self) -> bool:
+        """While the SQLite migration runs every other /api/* answers 503 {"upgrading": true}."""
+        if upgrade_status()["upgrading"]:
+            self._json({"upgrading": True}, 503)
+            return True
+        return False
+
     def _need_license(self) -> bool:
         if license_is_valid():
             return False
@@ -2718,25 +3892,34 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/app.js":
             return self._serve_file(web_dir() / "app.js", "application/javascript; charset=utf-8")
         if path == "/api/bootstrap":
+            up = upgrade_status()
             with _state_lock:
-                ready = STATE is not None
+                ready = STATE is not None and not up["upgrading"]
                 return self._json({
                     "activated": license_is_valid(),
                     "deviceId": device_id(),
                     "licence": licence_info(),
                     "version": APP_VERSION,
-                    "setup": not ready,
-                    "state": STATE if ready and license_is_valid() else None,
+                    "setup": not ready and not up["upgrading"] and not up["error"],
+                    "state": page_state() if ready and license_is_valid() else None,
                     "meta": public_meta(),
+                    "upgrading": up["upgrading"],
+                    "upgrade": {"phase": up["phase"], "done": up["done"], "total": up["total"],
+                                "message": up["message"], "error": up["error"]},
                 })
+        if path == "/api/upgrade-status":
+            return self._json(upgrade_status())
+        if self._upgrading():
+            return
         if self._need_license():
             return
         if path == "/api/state":
             if STATE is None:
                 return self._json({"error": "not set up"}, 400)
-            maybe_reload_excel()
             with _state_lock:
-                return self._json({"state": STATE, "meta": public_meta()})
+                st = page_state()
+                clashes = dict(STORE.clashes) if STORE is not None else {}
+            return self._json({"state": st, "meta": public_meta(), "clashes": clashes})
         if path == "/api/export":
             return self._export()
         self.send_error(404)
@@ -2750,10 +3933,15 @@ class Handler(BaseHTTPRequestHandler):
     def _export(self):
         if STATE is None:
             return self._json({"error": "not set up"}, 400)
+        t0 = time.time()
         with _state_lock:
+            clash = _clash_error(STATE)
+            if clash:
+                return self._json({"error": clash}, 400)
             state = state_for_export(STATE)
         wb = build_workbook(state, for_export=True)
         raw = save_xlsx_bytes(wb, lang_of(state))
+        slow_log("export", time.time() - t0)
         name = f"Temple_Export_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
         dest = data_dir() / "exports" / name
         dest.write_bytes(raw)
@@ -2761,41 +3949,55 @@ class Handler(BaseHTTPRequestHandler):
                     filename=name)
 
     def do_PUT(self):
-        global STATE
+        parsed = urlparse(self.path)
+        if parsed.path.startswith("/api/") and self._upgrading():
+            return
         if self._need_license():
             return
-        parsed = urlparse(self.path)
         if parsed.path != "/api/state":
             return self.send_error(404)
-        if STATE is None:
+        if STATE is None or STORE is None:
             return self._json({"error": "not set up"}, 400)
-        body = self._read_json()
+        try:
+            body = self._read_json()
+        except ValueError:
+            return self._json({"error": "Bad JSON."}, 400)
         raw_state = body.get("state") or body
         fresh = {as_str(o.get("id")) for o in (raw_state.get("orders") or []) + (raw_state.get("donations") or [])
                  if isinstance(o, dict) and not o.get("receiptNo")}
         incoming = normalize_state(raw_state)
-        err = validate_orders(incoming)
+        # Rows the page still marks "draft": true are placeholders: they are stored as drafts, are not validated
+        # and never get a receipt number.
+        check = dict(incoming)
+        for k in ("orders", "donations", "expenses"):
+            check[k] = [r for r in incoming[k] if not r.get("draft")]
+        err = validate_orders(check)
         if err:
             return self._json({"error": err}, 400)
-        assign_receipts(incoming)
+        assign_receipts(check)  # sets receiptNo on the very row dicts of `incoming`, nextReceipt on its settings
+        try:
+            idmap = STORE.replace_all(incoming)
+        except Exception as exc:
+            return self._json({"error": f"Could not save: {exc}"}, 500)
+        ids_all = {}
+        for m in idmap.values():
+            ids_all.update(m)
+        back = {new: old for old, new in ids_all.items()}
         with _state_lock:
-            STATE = incoming
-            write_json_unlocked()
-        schedule_excel_write()
-        # Lean reply: the browser already holds every row, so send back only what the
-        # server decided (new receipt numbers, the sorted pooja / item lists, settings).
-        return self._json({
-            "ok": True,
-            "meta": public_meta(),
-            "settings": incoming["settings"],
-            "poojas": incoming["poojas"],
-            "expenseItems": incoming["expenseItems"],
-            "donationTypes": incoming["donationTypes"],
-            "receipts": {o["id"]: o["receiptNo"] for o in income_rows(incoming) if o["id"] in fresh},
-        })
+            st = STATE
+            return self._json({
+                "ok": True,
+                "meta": public_meta(),
+                "settings": st["settings"],
+                "poojas": st["poojas"],
+                "expenseItems": st["expenseItems"],
+                "donationTypes": st["donationTypes"],
+                "ids": ids_all,
+                "state": page_state(),
+                "receipts": {o["id"]: o["receiptNo"] for o in income_rows(st) if back.get(o["id"], o["id"]) in fresh},
+            })
 
     def do_POST(self):
-        global STATE
         path = urlparse(self.path).path
         if path == "/api/activate":
             body = self._read_json()
@@ -2806,22 +4008,61 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": err.message, "code": err.code}, 400)
             save_license(key)
             return self._json({"ok": True, "activated": True, "deviceId": device_hash(), "licence": licence_info()})
+        if path not in ("/api/quit", "/api/focus") and path.startswith("/api/") and self._upgrading():
+            return
         if path not in ("/api/quit", "/api/focus") and self._need_license():
             return
-        if path == "/api/create":
-            if STATE is not None:
+        if path == "/api/ops":
+            if STATE is None or STORE is None:
+                return self._json({"error": "not set up"}, 400)
+            try:
+                body = self._read_json()
+                reply = STORE.apply_ops(body.get("ops") if isinstance(body, dict) else None)
+            except StoreError as err:
+                return self._json({"error": str(err), "op": err.op}, 400)
+            except ValueError:
+                return self._json({"error": "Bad JSON."}, 400)
+            except Exception as exc:
+                log_line(f"ops failed: {exc}")
+                return self._json({"error": f"Could not save: {exc}"}, 500)
+            return self._json(reply)
+        if path == "/api/apply":
+            if STATE is None or STORE is None:
+                return self._json({"error": "not set up"}, 400)
+            try:
+                body = self._read_json()
+            except ValueError:
+                return self._json({"error": "Bad JSON."}, 400)
+            kind = as_str(body.get("kind"))
+            df, dt = as_str(body.get("dateFrom"))[:10], as_str(body.get("dateTo"))[:10]
+            if kind not in _APPLY_KINDS:
+                return self._json({"error": "Unknown kind."}, 400)
+            for d in (df, dt):
+                try:
+                    datetime.strptime(d, "%Y-%m-%d")
+                except ValueError:
+                    return self._json({"error": "Choose a valid date range."}, 400)
+            if df > dt:
+                return self._json({"error": "The From date is after the To date."}, 400)
+            try:
+                return self._json(STORE.apply_master(kind, as_str(body.get("id")), df, dt,
+                                                     bool(body.get("overwriteOverridden")),
+                                                     body.get("dryRun", True) not in (False, "false", 0)))
+            except StoreError as err:
+                return self._json({"error": str(err)}, 400)
+            except Exception as exc:
+                log_line(f"apply failed: {exc}")
+                return self._json({"error": f"Could not apply: {exc}"}, 500)
+        if path in ("/api/create", "/api/create-replace"):
+            if path == "/api/create" and STATE is not None:
                 return self._json({"error": "Already set up. Use Open another Excel or confirm replace."}, 400)
-            with _state_lock:
-                STATE = seed_state()
-                write_json_unlocked()
-            write_operating_excel()
-            return self._json({"ok": True, "state": STATE, "meta": public_meta()})
-        if path == "/api/create-replace":
-            with _state_lock:
-                STATE = seed_state()
-                write_json_unlocked()
-            write_operating_excel()
-            return self._json({"ok": True, "state": STATE, "meta": public_meta()})
+            try:
+                if STATE is not None:
+                    take_backup("before-replace")
+                STORE.replace_all(seed_state())
+            except Exception as exc:
+                return self._json({"error": f"Could not save: {exc}"}, 500)
+            return self._json({"ok": True, "state": page_state(), "meta": public_meta()})
         if path in ("/api/import", "/api/open-another"):
             try:
                 _, data = parse_multipart(self)
@@ -2835,48 +4076,53 @@ class Handler(BaseHTTPRequestHandler):
                 tmp.unlink(missing_ok=True)
                 return self._json({"error": str(exc)}, 400)
             tmp.unlink(missing_ok=True)
-            err = validate_orders(parsed)
-            if err:
-                # still accept import but keep data; uniqueness can be fixed in UI
-                pass
             assign_receipts(parsed)
-            with _state_lock:
-                STATE = parsed
-                write_json_unlocked()
-            write_operating_excel()
-            return self._json({"ok": True, "state": STATE, "meta": public_meta()})
+            try:
+                if STATE is not None:
+                    take_backup("before-open")
+                STORE.replace_all(parsed)
+            except Exception as exc:
+                return self._json({"error": f"Could not save: {exc}"}, 500)
+            return self._json({"ok": True, "state": page_state(), "meta": public_meta()})
         if path == "/api/combine":
             try:
                 _, data = parse_multipart(self)
             except Exception as exc:
                 return self._json({"error": str(exc)}, 400)
-            if STATE is None:
+            if STATE is None or STORE is None:
                 return self._json({"error": "not set up"}, 400)
             tmp = data_dir() / "_combine.xlsx"
             tmp.write_bytes(data)
+            t0 = time.time()
             try:
                 with _state_lock:
-                    write_json_unlocked()  # save the current state first
                     try:
                         other = parse_workbook(tmp)
                     except Exception as exc:
                         return self._json({"ok": False, "incompatible": [
                             {"check": "Excel file", "here": "", "other": str(exc)}]})
                     problems = combine_problems(STATE, other)
+                    here_clash = _clash_error(STATE)
+                    if here_clash:
+                        problems.insert(0, {"check": "Booking clash", "here": here_clash, "other": ""})
                     if problems:
                         return self._json({"ok": False, "incompatible": problems})
-                    backup = take_backup("before-combine")
                     merged, summary = merge_states(STATE, other)
                     err = validate_orders(merged)
                     if err:
                         return self._json({"ok": False, "incompatible": [
                             {"check": "Validation", "here": "", "other": err}]})
-                    STATE = merged
-                    write_json_unlocked()
+                    # one transaction (rolled back on any failure); the backup copy is taken first
+                    try:
+                        backup = take_backup("before-combine")
+                        STORE.replace_all(merged, keep_drafts=True)
+                    except Exception as exc:
+                        log_line(f"combine failed: {exc}")
+                        return self._json({"error": f"Combine failed, nothing was changed: {exc}"}, 500)
             finally:
                 tmp.unlink(missing_ok=True)
-            schedule_excel_write()
-            return self._json({"ok": True, "state": STATE, "meta": public_meta(),
+            slow_log("combine", time.time() - t0)
+            return self._json({"ok": True, "state": page_state(), "meta": public_meta(),
                                "summary": summary, "backup": backup})
         if path == "/api/backup":
             if not operating_path().exists():
@@ -2888,15 +4134,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/save-excel":
             write_operating_excel()
             return self._json({"ok": not _excel_error, "meta": public_meta(), "error": _excel_error})
-        if path == "/api/reload-excel":
-            changed = maybe_reload_excel()
-            with _state_lock:
-                if not changed:
-                    return self._json({"changed": False, "meta": public_meta()})
-                return self._json({"changed": True, "state": STATE, "meta": public_meta()})
         if path == "/api/quit":
             self._json({"ok": True})
-            threading.Timer(0.4, _shutdown).start()
+            threading.Timer(0.4, lambda: (_final_flush(), _shutdown())).start()
             return
         if path == "/api/focus":  # a second launch asks the running window to come to the front
             _focus_window()
@@ -3066,8 +4306,7 @@ def run_native_window() -> bool:
                     time.sleep(0.8)
                 except Exception:
                     pass
-                if STATE is not None:
-                    write_operating_excel()
+                _final_flush()  # Excel reference copy if stale + last DB backup (this thread, not the UI thread)
             except Exception:
                 pass
             close_state["done"] = True
@@ -3103,7 +4342,7 @@ def run_native_window() -> bool:
 
 
 def main():
-    global STATE, _httpd, _last_excel_write
+    global STORE, _httpd
     sys.setswitchinterval(0.0005)  # background workbook builds must not starve the window's UI thread
     configure_stdio()
     try:
@@ -3111,11 +4350,6 @@ def main():
     except OSError:
         pass
     data_dir()
-    STATE = load_state_from_disk()
-    if STATE is not None:
-        save_state(schedule_excel=True)
-        if operating_path().exists():
-            _last_excel_write = operating_path().stat().st_mtime
     TCPServer.allow_reuse_address = False
     native = native_window_wanted()
     try:
@@ -3134,6 +4368,11 @@ def main():
         time.sleep(1.2)
         return
     print(f"Temple Accounts at {URL}", flush=True)
+    # 1.2.0 (only once we own the port, so a second launch never touches the data): load data/temple.db, or
+    # migrate from operating.xlsx / state.json in a background thread. The window opens at once and shows
+    # "Upgrading your data..." (progress: /api/upgrade-status).
+    STORE = Store()
+    STORE.start(background=True)
     if native:
         threading.Thread(target=_httpd.serve_forever, daemon=True).start()
         if run_native_window():
