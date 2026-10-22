@@ -3876,9 +3876,27 @@ class Store:
             _upg(upgrading=False, phase="failed", error=str(exc) or "Upgrade failed.",
                  message="Your data could not be upgraded.")
 
+    def _keep_row_order(self, state: dict) -> dict:
+        """The workbook lists rows by date; state.json (when present) remembers the order the user
+        built them in (e.g. a duplicate placed below its original). Keep that order for rows whose
+        ids exist in both; anything only in the Excel follows in its Excel order."""
+        try:
+            with (self.root / "state.json").open(encoding="utf-8") as f:
+                old = json.load(f)
+        except Exception:
+            return state
+        for kind in ("orders", "expenses", "donations"):
+            rank = {as_str(r.get("id")): i for i, r in enumerate(old.get(kind) or []) if isinstance(r, dict)}
+            if not rank:
+                continue
+            rows = state.get(kind) or []
+            inf = len(rank)
+            state[kind] = sorted(rows, key=lambda r: rank.get(as_str(r.get("id")), inf))
+        return state
+
     def _load_source(self, source: str) -> dict:
         if source == "excel":
-            return parse_workbook(self.root / "operating.xlsx")
+            return self._keep_row_order(parse_workbook(self.root / "operating.xlsx"))
         with (self.root / "state.json").open(encoding="utf-8") as f:
             return normalize_state(json.load(f))
 
