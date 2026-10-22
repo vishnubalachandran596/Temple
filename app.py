@@ -887,6 +887,10 @@ def normalize_state(raw: dict) -> dict:
         o["nakshathra"] = as_str(o.get("nakshathra"))
         o["name"] = person_stored(o.get("name"))
         o["nameMl"] = as_str(o.get("nameMl"))
+        o["poojaName"] = as_str(o.get("poojaName"))
+        o["poojaNameMl"] = as_str(o.get("poojaNameMl"))
+        o["frequency"] = o.get("frequency") if o.get("frequency") in FREQUENCIES else ""
+        o["amountOverridden"] = as_bool(o.get("amountOverridden"))
     for d in s["donations"]:
         d["id"] = as_str(d.get("id")) or new_id()
         d["amount"] = as_float(d.get("amount"))
@@ -902,6 +906,8 @@ def normalize_state(raw: dict) -> dict:
         d["nameMl"] = as_str(d.get("nameMl"))
         d["remarks"] = as_str(d.get("remarks"))
         d["typeId"] = as_str(d.get("typeId"))
+        d["typeName"] = as_str(d.get("typeName"))
+        d["typeNameMl"] = as_str(d.get("typeNameMl"))
     for e in s["expenses"]:
         e["id"] = as_str(e.get("id")) or new_id()
         e["amount"] = as_float(e.get("amount"))
@@ -911,6 +917,9 @@ def normalize_state(raw: dict) -> dict:
         e["person"] = person_stored(e.get("person"))
         e["personMl"] = as_str(e.get("personMl"))
         e["remarks"] = as_str(e.get("remarks"))
+        e["itemName"] = as_str(e.get("itemName"))
+        e["itemNameMl"] = as_str(e.get("itemNameMl"))
+        e["amountOverridden"] = as_bool(e.get("amountOverridden"))
     return s
 
 
@@ -1083,8 +1092,10 @@ def fy_of(date_str: str, fy_start: str) -> str:
     return f"{start_y}-{str(start_y + 1)[2:]}"
 
 
-def period_bounds(order: dict, pooja: dict) -> tuple[str, str]:
-    freq = pooja.get("frequency") or "day"
+def period_bounds(order: dict, pooja: dict | None = None) -> tuple[str, str]:
+    """Period an order covers. Frequency comes from the pooja master when given, else from the
+    order's own snapshot `frequency` (so it also works after the master was deleted)."""
+    freq = (pooja or {}).get("frequency") or order.get("frequency") or "day"
     start = (order.get("periodStart") or order.get("date") or "")[:10]
     end = (order.get("periodEnd") or start)[:10]
     if freq in ("one", "day"):
@@ -1116,8 +1127,14 @@ def clash_partners(state: dict) -> dict:
     poojas = {p["id"]: p for p in state["poojas"]}
     groups: dict = {}
     for o in state["orders"]:
+        if not o.get("poojaId"):
+            continue
         pooja = poojas.get(o.get("poojaId"))
-        if not pooja or pooja.get("frequency") == "one" or pooja.get("duplicatesAllowed", True):
+        # Master wins when it still exists; otherwise the order's snapshot frequency, and
+        # duplicatesAllowed is unknown (-> True, no clash check).
+        freq = (pooja.get("frequency") if pooja else o.get("frequency")) or "day"
+        dup = pooja.get("duplicatesAllowed", True) if pooja else True
+        if freq == "one" or dup:
             continue
         s_, e_ = period_bounds(o, pooja)
         if s_ and e_:
@@ -1137,25 +1154,22 @@ def clash_partners(state: dict) -> dict:
 
 def validate_orders(state: dict) -> str | None:
     for o in state["orders"]:
-        complete = o.get("date") and o.get("poojaId") and o.get("paymentMode")
-        if not complete:
+        if not row_complete("orders", o):
             return "Each order needs date, pooja and payment mode."
     partners = clash_partners(state)
     if partners:
         for o in state["orders"]:
             clash = partners.get(o["id"])
             if clash:
-                pooja = find_pooja(state, o.get("poojaId"))
-                pname = item_label(pooja, lang_of(state)) if pooja else "Pooja"
+                pname = row_pooja_label(o, state, lang_of(state)) or "Pooja"
                 return (f"{pname} is already booked for that period by "
                         f"{person_label(clash.get('name'), lang_of(state)) or 'another devotee'}.")
     for d in state["donations"]:
-        if not (d.get("date") and d.get("paymentMode")):
+        if not row_complete("donations", d):
             return "Each donation needs date and payment mode."
     for e in state["expenses"]:
         has_any = e.get("person") or e.get("remarks")
-        complete = e.get("date") and e.get("itemId") and e.get("person") and e.get("remarks")
-        if has_any and not complete:
+        if has_any and not row_complete("expenses", e):
             return "Each expense needs date, item, person and remarks."
     names = [as_str(p.get("name")).lower() for p in state["poojas"] if as_str(p.get("name"))]
     if len(names) != len(set(names)):
@@ -1195,6 +1209,208 @@ def assign_receipts(state: dict):
     if rows:
         n = max(n, max(int(o.get("receiptNo") or 0) for o in rows) + 1)
     state["settings"]["nextReceipt"] = n
+
+
+# ===== ROW SNAPSHOTS (1.2.0) =====
+# Every order / expense / donation carries a snapshot of the pooja / item / type it was entered
+# against (name, nameMl, order frequency, amount). Editing a master never touches old rows; only
+# `apply_to_existing` copies a master's current values onto rows (on request).
+
+# kind -> (state list of masters, reference key on the row, snapshot name key, snapshot ml key)
+_ROW_KINDS = {
+    "orders": ("poojas", "poojaId", "poojaName", "poojaNameMl"),
+    "expenses": ("expenseItems", "itemId", "itemName", "itemNameMl"),
+    "donations": ("donationTypes", "typeId", "typeName", "typeNameMl"),
+}
+# apply_to_existing kind -> row collection
+_APPLY_KINDS = {"pooja": "orders", "expenseItem": "expenses", "donationType": "donations"}
+
+
+def row_complete(kind: str, row: dict) -> bool:
+    """A row is complete (not a draft) per contract section 2."""
+    if kind == "orders":
+        return bool(row.get("date") and row.get("poojaId") and row.get("paymentMode"))
+    if kind == "donations":
+        return bool(row.get("date") and row.get("paymentMode"))
+    if kind == "expenses":
+        return bool(row.get("date") and row.get("itemId") and row.get("person") and row.get("remarks"))
+    raise ValueError(f"Unknown row kind: {kind}")
+
+
+def find_master(state: dict, kind: str, ref_id) -> dict | None:
+    """Master (pooja / expense item / donation type) a row of `kind` points at, or None."""
+    lst, _ref, _n, _m = _ROW_KINDS[kind]
+    rid = as_str(ref_id)
+    if not rid:
+        return None
+    for m in state.get(lst) or []:
+        if m.get("id") == rid:
+            return m
+    return None
+
+
+def _snapshot_names(kind: str, row: dict, state: dict) -> tuple[str, str]:
+    _lst, ref, nk, mk = _ROW_KINDS[kind]
+    en, ml = as_str(row.get(nk)), as_str(row.get(mk))
+    if not (en or ml):
+        m = find_master(state, kind, row.get(ref))
+        if m:
+            en, ml = as_str(m.get("name")), as_str(m.get("nameMl"))
+    return en, ml
+
+
+def _display_label(en: str, ml: str, lang: str) -> str:
+    if not (en or ml):
+        return ""
+    if lang == "ml":
+        return item_label({"name": en, "nameMl": ml}, "ml")
+    if not en:
+        return transliterate_en(ml)
+    return item_label({"name": en, "nameMl": ml}, "en")
+
+
+def row_pooja_label(order: dict, state: dict, lang: str | None = None) -> str:
+    """Pooja name of an order: its snapshot (language aware), else the master by id, else ''."""
+    en, ml = _snapshot_names("orders", order, state)
+    return _display_label(en, ml, lang or lang_of(state))
+
+
+def row_item_label(expense: dict, state: dict, lang: str | None = None) -> str:
+    en, ml = _snapshot_names("expenses", expense, state)
+    return _display_label(en, ml, lang or lang_of(state))
+
+
+def row_type_label(donation: dict, state: dict, lang: str | None = None) -> str:
+    en, ml = _snapshot_names("donations", donation, state)
+    return _display_label(en, ml, lang or lang_of(state))
+
+
+def row_frequency(order: dict, state: dict) -> str:
+    """Frequency an order was entered with (snapshot), else the master's, else 'day'."""
+    if order.get("frequency") in FREQUENCIES:
+        return order["frequency"]
+    m = find_master(state, "orders", order.get("poojaId"))
+    return (m or {}).get("frequency") or "day"
+
+
+def snapshot_fill(state: dict) -> dict:
+    """Fill EMPTY snapshots from the current masters (migration / import / replace). Never
+    overwrites a snapshot that already has content. Mutates and returns `state`."""
+    for kind, (lst, ref, nk, mk) in _ROW_KINDS.items():
+        masters = {m.get("id"): m for m in state.get(lst) or []}
+        for r in state.get(kind) or []:
+            m = masters.get(as_str(r.get(ref)))
+            if not m:
+                continue
+            if not (as_str(r.get(nk)) or as_str(r.get(mk))):
+                r[nk] = as_str(m.get("name"))
+                r[mk] = as_str(m.get("nameMl"))
+            if kind == "orders" and r.get("frequency") not in FREQUENCIES:
+                r["frequency"] = m.get("frequency") if m.get("frequency") in FREQUENCIES else "day"
+    return state
+
+
+def _same_money(a, b) -> bool:
+    return abs(as_float(a) - as_float(b)) < 0.005
+
+
+def override_flag_for(kind: str, row: dict, master: dict | None) -> bool:
+    """Server-side `amountOverridden` for an order / expense being saved (contract section 1):
+    true when the saved amount differs from the master's price right now; false when it equals
+    it. Donations never carry the flag. Without a master (blank / deleted item) the price is
+    unknown, so the row's existing flag is kept. Variable items have no fixed price: their
+    hand-typed amount differs from the master price, so they count as overridden too."""
+    if kind == "donations":
+        return False
+    if not master:
+        return as_bool(row.get("amountOverridden"))
+    return not _same_money(row.get("amount"), master.get("price"))
+
+
+def _apply_targets(state: dict, kind: str, master_id, date_from: str, date_to: str):
+    if kind not in _APPLY_KINDS:
+        raise ValueError(f"Unknown kind: {kind}")
+    coll = _APPLY_KINDS[kind]
+    row_kind = coll
+    master = find_master(state, row_kind, master_id)
+    if master is None:
+        raise ValueError("That entry no longer exists.")
+    ref = _ROW_KINDS[row_kind][1]
+    lo, hi = (date_from or "")[:10], (date_to or "")[:10]
+    rows = []
+    for r in state.get(coll) or []:
+        if r.get(ref) != master["id"]:
+            continue
+        d = (r.get("date") or "")[:10]
+        if (lo and d < lo) or (hi and d > hi):
+            continue
+        rows.append(r)
+    return coll, master, rows
+
+
+def apply_to_existing(state: dict, kind: str, master_id, date_from: str, date_to: str,
+                      overwrite_overridden: bool = False, commit: bool = False):
+    """Copy a master's current name / nameMl (+ order frequency, + price into `amount` for
+    poojas and expense items) onto its rows dated within [date_from, date_to] (inclusive; an empty
+    bound is open). Rows with `amountOverridden` keep their amount unless `overwrite_overridden`
+    (then the flag is cleared). Donations never get an amount. Returns (changed_rows, skipped):
+    changed_rows = [(collection_name, row)], skipped = rows whose hand-edited amount was kept.
+    With commit=False nothing in `state` is mutated and the returned rows are modified copies."""
+    coll, master, rows = _apply_targets(state, kind, master_id, date_from, date_to)
+    _lst, _ref, nk, mk = _ROW_KINDS[coll]
+    changed, skipped = [], 0
+    for r in rows:
+        new = {nk: as_str(master.get("name")), mk: as_str(master.get("nameMl"))}
+        if coll == "orders":
+            new["frequency"] = master.get("frequency") if master.get("frequency") in FREQUENCIES else "day"
+        if coll != "donations":
+            price = as_float(master.get("price"))
+            if as_bool(r.get("amountOverridden")) and not overwrite_overridden:
+                if not _same_money(r.get("amount"), price):
+                    skipped += 1
+            else:
+                new["amount"] = price
+                new["amountOverridden"] = False
+        if all(r.get(k) == v for k, v in new.items()):
+            continue
+        if commit:
+            r.update(new)
+            changed.append((coll, r))
+        else:
+            c = dict(r)
+            c.update(new)
+            changed.append((coll, c))
+    return changed, skipped
+
+
+def apply_clashes(state: dict, changed_rows: list) -> dict:
+    """Booking clashes (order id -> partner order id) involving any of the changed orders.
+    After a commit pass the committed rows; for a dry run the returned copies are substituted
+    into a shallow copy of `state` first, so STATE is untouched either way."""
+    new = {r["id"]: r for coll, r in changed_rows if coll == "orders"}
+    if not new:
+        return {}
+    sim = dict(state)
+    sim["orders"] = [new.get(o["id"], o) for o in state["orders"]]
+    return {oid: p["id"] for oid, p in clash_partners(sim).items() if oid in new or p["id"] in new}
+
+
+def apply_preview(state: dict, kind: str, master_id, date_from: str, date_to: str,
+                  overwrite_overridden: bool = False, sample: int = 20) -> dict:
+    """Dry run in the shape of the /api/apply reply: count, skipped, a short sample of changes
+    (id, date, before, after) and the clashes the change would cause. Never mutates `state`."""
+    changed, skipped = apply_to_existing(state, kind, master_id, date_from, date_to,
+                                         overwrite_overridden, commit=False)
+    by_id = {r["id"]: r for r in state[_APPLY_KINDS[kind]]}
+    changes = []
+    for coll, new in changed[:sample]:
+        old = by_id.get(new["id"], {})
+        keys = [k for k in new if new.get(k) != old.get(k)]
+        changes.append({"collection": coll, "id": new["id"], "date": new.get("date"),
+                        "before": {k: old.get(k) for k in keys}, "after": {k: new[k] for k in keys}})
+    return {"count": len(changed), "skipped": skipped, "changes": changes,
+            "clashes": apply_clashes(state, changed)}
+# ===== END ROW SNAPSHOTS =====
 
 
 def is_bank_mode(mode: str) -> bool:
@@ -1967,7 +2183,7 @@ def person_view(name, ml, lang: str) -> str:
 
 
 def order_period_text(order: dict, pooja) -> str:
-    freq = (pooja or {}).get("frequency") or "day"
+    freq = order.get("frequency") or (pooja or {}).get("frequency") or "day"
     start = (order.get("periodStart") or order.get("date") or "")[:10]
     end = (order.get("periodEnd") or start)[:10]
     if freq == "month":
@@ -2000,10 +2216,7 @@ def build_workbook(state: dict, for_export: bool = False) -> "XBook":
     orders, expenses = state["orders"], state["expenses"]
     donations = state.get("donations") or []
     dtypes = state.get("donationTypes") or []
-    dtype_name = {t["id"]: item_label(t, lang) for t in dtypes}
     pooja_by_id = {p["id"]: p for p in poojas}
-    pooja_name = {p["id"]: item_label(p, lang) for p in poojas}
-    item_name = {e["id"]: item_label(e, lang) for e in items}
 
     def table(sh, headers, rows, note=None, filterable=False):
         r = 1
@@ -2077,49 +2290,52 @@ def build_workbook(state: dict, for_export: bool = False) -> "XBook":
     # fields (Year, Month, Weekday, ...). Import reads columns by header name and ignores them.
     o_head = ["id", "date", "receiptNo", "poojaId", "poojaName", "periodStart", "periodEnd", "amount", "name",
               "nakshathra", "paymentMode", "refNumber", "nameMl", "Year", "Month", "Weekday", "FinancialYear",
-              "CashOrBank", "Count"]
+              "CashOrBank", "Count", "poojaNameEn", "poojaNameMl", "frequency"]
     o_rows = []
     for o in sorted_orders:
         d = o.get("date") or ""
         y, ym, wd, fy = day_parts(d)
-        o_rows.append([o.get("id"), d, o.get("receiptNo"), o.get("poojaId"), pooja_name.get(o.get("poojaId"), ""),
+        o_rows.append([o.get("id"), d, o.get("receiptNo"), o.get("poojaId"), row_pooja_label(o, state, lang),
                        o.get("periodStart"), o.get("periodEnd"), o.get("amount"),
                        person_view(o.get("name"), o.get("nameMl"), lang),
                        vocab_label(o.get("nakshathra") or "", NAKSH_ML, lang),
                        vocab_label(o.get("paymentMode") or "Cash", PAY_ML, lang), o.get("refNumber"),
-                       o.get("nameMl") or "", y, ym, wd, fy, "Bank" if is_bank_mode(o.get("paymentMode")) else "Cash", 1])
+                       o.get("nameMl") or "", y, ym, wd, fy, "Bank" if is_bank_mode(o.get("paymentMode")) else "Cash", 1,
+                       *_snapshot_names("orders", o, state), row_frequency(o, state)])
     sh = bk.sheet("Orders")
     table(sh, o_head, o_rows)
     sh.table = ("OrdersData", "A1:%s%d" % (col_letter(len(o_head)), 1 + max(len(o_rows), 1)), o_head)
     sh.autofilter = ""
 
     d_head = ["id", "date", "receiptNo", "typeId", "typeName", "amount", "name", "nakshathra", "paymentMode", "refNumber", "remarks",
-              "nameMl", "Year", "Month", "Weekday", "FinancialYear", "CashOrBank", "Count"]
+              "nameMl", "Year", "Month", "Weekday", "FinancialYear", "CashOrBank", "Count", "typeNameEn", "typeNameMl"]
     d_rows = []
     for dn in sorted_donations:
         d = dn.get("date") or ""
         y, ym, wd, fy = day_parts(d)
-        d_rows.append([dn.get("id"), d, dn.get("receiptNo"), dn.get("typeId"), dtype_name.get(dn.get("typeId"), ""), dn.get("amount"),
+        d_rows.append([dn.get("id"), d, dn.get("receiptNo"), dn.get("typeId"), row_type_label(dn, state, lang), dn.get("amount"),
                        person_view(dn.get("name"), dn.get("nameMl"), lang),
                        vocab_label(dn.get("nakshathra") or "", NAKSH_ML, lang),
                        vocab_label(dn.get("paymentMode") or "Cash", PAY_ML, lang), dn.get("refNumber"),
                        dn.get("remarks"), dn.get("nameMl") or "", y, ym, wd, fy,
-                       "Bank" if is_bank_mode(dn.get("paymentMode")) else "Cash", 1])
+                       "Bank" if is_bank_mode(dn.get("paymentMode")) else "Cash", 1,
+                       *_snapshot_names("donations", dn, state)])
     sh = bk.sheet("Donations")
     table(sh, d_head, d_rows)
     sh.table = ("DonationsData", "A1:%s%d" % (col_letter(len(d_head)), 1 + max(len(d_rows), 1)), d_head)
     sh.autofilter = ""
 
     e_head = ["id", "date", "itemId", "itemName", "amount", "person", "remarks", "paymentMode", "personMl",
-              "Year", "Month", "Weekday", "FinancialYear", "CashOrBank", "Count"]
+              "Year", "Month", "Weekday", "FinancialYear", "CashOrBank", "Count", "itemNameEn", "itemNameMl"]
     e_rows = []
     for e in sorted_expenses:
         d = e.get("date") or ""
         y, ym, wd, fy = day_parts(d)
-        e_rows.append([e.get("id"), d, e.get("itemId"), item_name.get(e.get("itemId"), ""), e.get("amount"),
+        e_rows.append([e.get("id"), d, e.get("itemId"), row_item_label(e, state, lang), e.get("amount"),
                        person_view(e.get("person"), e.get("personMl"), lang), e.get("remarks"),
                        vocab_label(e.get("paymentMode") or "Cash", PAY_ML, lang), e.get("personMl") or "",
-                       y, ym, wd, fy, "Bank" if is_bank_mode(e.get("paymentMode")) else "Cash", 1])
+                       y, ym, wd, fy, "Bank" if is_bank_mode(e.get("paymentMode")) else "Cash", 1,
+                       *_snapshot_names("expenses", e, state)])
     sh = bk.sheet("Expenses")
     table(sh, e_head, e_rows)
     sh.table = ("ExpensesData", "A1:%s%d" % (col_letter(len(e_head)), 1 + max(len(e_rows), 1)), e_head)
@@ -2134,19 +2350,19 @@ def build_workbook(state: dict, for_export: bool = False) -> "XBook":
         y, ym, wd, fy = day_parts(d)
         amt = float(o.get("amount") or 0)
         t_rows.append([d, y, ym, wd, fy, "Income", "Bank" if is_bank_mode(o.get("paymentMode")) else "Cash",
-                       pooja_name.get(o.get("poojaId"), ""), amt, 0, amt])
+                       row_pooja_label(o, state, lang), amt, 0, amt])
     for dn in sorted_donations:
         d = dn.get("date") or ""
         y, ym, wd, fy = day_parts(d)
         amt = float(dn.get("amount") or 0)
         t_rows.append([d, y, ym, wd, fy, "Income", "Bank" if is_bank_mode(dn.get("paymentMode")) else "Cash",
-                       donation_particular(dtype_name.get(dn.get("typeId"), ""), lang), amt, 0, amt])
+                       donation_particular(row_type_label(dn, state, lang), lang), amt, 0, amt])
     for e in sorted_expenses:
         d = e.get("date") or ""
         y, ym, wd, fy = day_parts(d)
         amt = float(e.get("amount") or 0)
         t_rows.append([d, y, ym, wd, fy, "Expense", "Bank" if is_bank_mode(e.get("paymentMode")) else "Cash",
-                       item_name.get(e.get("itemId"), ""), 0, amt, -amt])
+                       row_item_label(e, state, lang), 0, amt, -amt])
     t_rows.sort(key=lambda r: r[0])
     sh = bk.sheet("Transactions")
     table(sh, t_head, t_rows)
@@ -2263,6 +2479,63 @@ def parse_workbook(path: Path) -> dict:
         wb.close()
 
 
+def _snapshots_from_sheets(state: dict, order_rows: list, donation_rows: list, expense_rows: list) -> None:
+    """Map workbook rows to masters (by id, then by name) and set the row snapshots from the
+    row's own name columns, else from the matched master. Rows whose name matches no master keep
+    their snapshot; their reference id stays as written ('' when the sheet had none)."""
+
+    def index(masters):
+        by_id = {m["id"]: m for m in masters}
+        by_name = {}
+        for m in masters:
+            for n in (m.get("name"), m.get("nameMl")):
+                if as_str(n):
+                    by_name.setdefault(as_str(n).lower(), m)
+        return by_id, by_name
+
+    def names_for(master, row, base, lang_cols=("En", "Ml")):
+        """(en, ml) snapshot for a row, or ('', '') when the sheet carries no name."""
+        shown, en, ml = as_str(row.get(base)), as_str(row.get(base + "En")), as_str(row.get(base + "Ml"))
+        if not (shown or en or ml):
+            return "", ""
+        if master:
+            known = {as_str(master.get("name")).lower(), as_str(master.get("nameMl")).lower(),
+                     item_label(master, "en").lower(), item_label(master, "ml").lower()}
+            if any(x and x.lower() in known for x in (shown, en, ml)) and not (en and ml):
+                return as_str(master.get("name")), as_str(master.get("nameMl"))
+        return split_master_names(shown, en, ml)
+
+    def resolve(by_id, by_name, row, ref, base):
+        rid = as_str(row.get(ref))
+        m = by_id.get(rid)
+        if m is None:
+            for n in (row.get(base + "En"), row.get(base), row.get(base + "Ml")):
+                hit = by_name.get(as_str(n).lower()) if as_str(n) else None
+                if hit:
+                    m = hit
+                    break
+        return m, (m["id"] if m else rid)
+
+    pid, pname = index(state["poojas"])
+    for o, row in zip(state["orders"], order_rows):
+        m, o["poojaId"] = resolve(pid, pname, row, "poojaId", "poojaName")
+        o["poojaName"], o["poojaNameMl"] = names_for(m, row, "poojaName")
+        f = as_str(row.get("frequency"))
+        f = parse_vocab(f, FREQ_EN, FREQUENCIES, "") if f else ""
+        o["frequency"] = f or ((m or {}).get("frequency") or "")
+        o["amountOverridden"] = override_flag_for("orders", o, m)
+    iid, iname = index(state["expenseItems"])
+    for e, row in zip(state["expenses"], expense_rows):
+        m, e["itemId"] = resolve(iid, iname, row, "itemId", "itemName")
+        e["itemName"], e["itemNameMl"] = names_for(m, row, "itemName")
+        e["amountOverridden"] = override_flag_for("expenses", e, m)
+    tid, tname = index(state["donationTypes"])
+    for d, row in zip(state["donations"], donation_rows):
+        m, d["typeId"] = resolve(tid, tname, row, "typeId", "typeName")
+        d["typeName"], d["typeNameMl"] = names_for(m, row, "typeName")
+    snapshot_fill(state)
+
+
 def _parse_open_workbook(wb) -> dict:
     names = set(wb.sheetnames)
     if "Poojas" not in names or "Orders" not in names:
@@ -2358,8 +2631,9 @@ def _parse_open_workbook(wb) -> dict:
         type_by_name[as_str(t.get("name"))] = t["id"]
         if t.get("nameMl"):
             type_by_name[t["nameMl"]] = t["id"]
+    donation_rows = sheet_maps(wb["Donations"]) if "Donations" in names else []
     if "Donations" in names:
-        for row in sheet_maps(wb["Donations"]):
+        for row in donation_rows:
             state["donations"].append({
                 "id": as_str(row.get("id")) or new_id(),
                 "date": as_str(row.get("date"))[:10],
@@ -2387,32 +2661,7 @@ def _parse_open_workbook(wb) -> dict:
                 "paymentMode": pay,
                 "personMl": as_str(row.get("personMl")),
             })
-    # Map names if ids missing
-    pname = {}
-    iname = {}
-    for p in state["poojas"]:
-        if p.get("name"):
-            pname[p["name"]] = p["id"]
-        if p.get("nameMl"):
-            pname[p["nameMl"]] = p["id"]
-    for e in state["expenseItems"]:
-        if e.get("name"):
-            iname[e["name"]] = e["id"]
-        if e.get("nameMl"):
-            iname[e["nameMl"]] = e["id"]
-    # If import used poojaName without id
-    if "Orders" in names:
-        for i, row in enumerate(order_rows):
-            if i < len(state["orders"]) and not state["orders"][i]["poojaId"]:
-                nm = as_str(row.get("poojaName"))
-                if nm in pname:
-                    state["orders"][i]["poojaId"] = pname[nm]
-    if "Expenses" in names:
-        for i, row in enumerate(expense_rows):
-            if i < len(state["expenses"]) and not state["expenses"][i]["itemId"]:
-                nm = as_str(row.get("itemName"))
-                if nm in iname:
-                    state["expenses"][i]["itemId"] = iname[nm]
+    _snapshots_from_sheets(state, order_rows, donation_rows, expense_rows)
     st = state["settings"]
     if "dateFrom" not in seen_settings:
         if "fyStart" in seen_settings:
@@ -2576,8 +2825,7 @@ def combine_problems(cur: dict, other: dict) -> list:
             continue  # reported from the side of the incoming order
         seen += 1
         if seen <= 5:
-            pooja = find_pooja(merged, o.get("poojaId"))
-            label = item_label(pooja, "en") if pooja else "Pooja"
+            label = row_pooja_label(o, merged, "en") or "Pooja"
             add("Booking clash", f"{label} · {_human_date(other_o.get('date') or '')} · "
                 f"{person_label(other_o.get('name'), 'en') or 'no name'}",
                 f"{label} · {_human_date(o.get('date') or '')} · {person_label(o.get('name'), 'en') or 'no name'}")
@@ -2588,8 +2836,8 @@ def combine_problems(cur: dict, other: dict) -> list:
 
 def merge_states(cur: dict, other: dict):
     """Return (merged copy of cur with other's orders and expenses added, summary)."""
-    merged = deepcopy(cur)
-    other = deepcopy(other)
+    merged = snapshot_fill(deepcopy(cur))
+    other = snapshot_fill(deepcopy(other))  # other's rows keep (or get) their own snapshots
     summary = {"orders": 0, "donations": 0, "expenses": 0, "skippedOrders": 0, "skippedExpenses": 0,
                "newPoojas": 0, "newItems": 0, "newDonationTypes": 0, "renumbered": 0}
 
@@ -2617,10 +2865,19 @@ def merge_states(cur: dict, other: dict):
     imap = map_masters(merged["expenseItems"], other["expenseItems"], "newItems")
     tmap = map_masters(merged["donationTypes"], other["donationTypes"], "newDonationTypes")
 
+    def remap(mapping: dict, ref) -> str:
+        """New reference id. A reference to a master that no longer exists in other's book is kept
+        as a tombstone id ("-<old id>", never a real DB id) so those rows still group for clash
+        checks without pointing at an unrelated master here."""
+        ref = as_str(ref)
+        if ref in mapping:
+            return mapping[ref]
+        return ref if (not ref or ref.startswith("-")) else "-" + ref
+
     have = {o["id"]: o for o in merged["orders"]}
     used_receipts = {int(o.get("receiptNo") or 0) for o in merged["orders"] if o.get("receiptNo")}
     for o in other["orders"]:
-        o["poojaId"] = pmap.get(o.get("poojaId"), o.get("poojaId"))
+        o["poojaId"] = remap(pmap, o.get("poojaId"))
         mine = have.get(o["id"])
         if mine is not None:
             o["id"] = new_id()
@@ -2637,7 +2894,7 @@ def merge_states(cur: dict, other: dict):
     have_d = {d["id"] for d in merged["donations"]}
     used_d = {int(d.get("receiptNo") or 0) for d in merged["donations"] if d.get("receiptNo")} | used_receipts
     for d in other["donations"]:
-        d["typeId"] = tmap.get(d.get("typeId"), d.get("typeId"))
+        d["typeId"] = remap(tmap, d.get("typeId"))
         if d["id"] in have_d:
             d["id"] = new_id()
         rn = int(d.get("receiptNo") or 0)
@@ -2652,7 +2909,7 @@ def merge_states(cur: dict, other: dict):
 
     have_e = {e["id"]: e for e in merged["expenses"]}
     for e in other["expenses"]:
-        e["itemId"] = imap.get(e.get("itemId"), e.get("itemId"))
+        e["itemId"] = remap(imap, e.get("itemId"))
         mine = have_e.get(e["id"])
         if mine is not None:
             e["id"] = new_id()
