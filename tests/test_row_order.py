@@ -3,8 +3,6 @@ from __future__ import annotations
 
 import json
 
-import openpyxl
-
 from store_helpers import legacy_books
 
 
@@ -39,21 +37,14 @@ def test_migration_from_excel_keeps_order(store_env):
                [r["receiptNo"] if kind != "expenses" else r["remarks"] for r in books[kind]], kind
 
 
-def _strip_row_order(path):
-    wb = openpyxl.load_workbook(path)
-    for name in ("Orders", "Expenses", "Donations"):
-        ws = wb[name]
-        col = [c.value for c in ws[1]].index("rowOrder") + 1
-        ws.delete_cols(col)
-    wb.save(path)
-
-
-def test_legacy_excel_without_rowOrder_uses_state_json_only_as_order_hint(store_env):
+def test_legacy_excel_sorted_by_date_uses_state_json_only_as_order_hint(store_env):
     app = store_env.app
     books = _scrambled(app)
     p = store_env.root / "operating.xlsx"
-    p.write_bytes(app.save_xlsx_bytes(app.build_workbook(books), app.lang_of(books)))
-    _strip_row_order(p)
+    dated = dict(books)                                   # what 1.0.x / 1.1.x wrote: rows sorted by date
+    for kind in ("orders", "expenses", "donations"):
+        dated[kind] = sorted(books[kind], key=lambda r: r.get("date") or "")
+    p.write_bytes(app.save_xlsx_bytes(app.build_workbook(dated), app.lang_of(books)))
     (store_env.root / "state.json").write_text(json.dumps(books, ensure_ascii=False), encoding="utf-8")
     js = json.loads((store_env.root / "state.json").read_text(encoding="utf-8"))
     js["orders"] = js["orders"] + [dict(js["orders"][0], id="ghost0000001")]     # a row only in state.json: NOT added
