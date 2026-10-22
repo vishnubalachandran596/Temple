@@ -284,13 +284,14 @@ def test_apply_dry_run_range_overridden_and_commit(store_env):
     st.apply_ops([{"op": "update", "kind": "poojas", "id": pid, "fields": {"price": 60, "name": "Archana New"}}])
     before = json.dumps(app.STATE["orders"], sort_keys=True)
     dry = st.apply_master("pooja", pid, "2026-05-01", "2026-05-31", False, True)
-    assert dry["ok"] and dry["dryRun"] and dry["skipped"] == 1 and dry["count"] == len(mine) - 1
+    assert dry["ok"] and dry["dryRun"] and dry["skipped"] == 1 and dry["count"] == len(mine)   # the hand-edited row still gets the new name
     assert json.dumps(app.STATE["orders"], sort_keys=True) == before        # dry run changes nothing
     assert not list(st.backups.glob("before-apply_*"))
     out = st.apply_master("pooja", pid, "2026-05-01", "2026-05-31", False, False)
-    assert out["count"] == len(mine) - 1 and list(st.backups.glob("before-apply_*.db"))
+    assert out["count"] == len(mine) and list(st.backups.glob("before-apply_*.db"))
     rows = {o["id"]: o for o in app.STATE["orders"]}
-    assert rows[mine[0]["id"]]["amount"] == 99                              # skipped
+    assert rows[mine[0]["id"]]["amount"] == 99                              # amount kept
+    assert rows[mine[0]["id"]]["poojaName"] == "Archana New"                # name still updated
     changed = [rows[o["id"]] for o in mine[1:]]
     assert all(o["amount"] == 60 and o["poojaName"] == "Archana New" for o in changed)
     st.load_state()                                                         # persisted

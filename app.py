@@ -3010,7 +3010,7 @@ for _k, _spec in KINDS.items():
     _spec["data"] = _k in _DATA_KINDS
 _SQL_TYPE = {"t": "TEXT NOT NULL DEFAULT ''", "i": "INTEGER NOT NULL DEFAULT 0",
              "r": "REAL NOT NULL DEFAULT 0", "b": "INTEGER NOT NULL DEFAULT 0"}
-_APPLY_KINDS = {"pooja": ("poojas", "orders", "poojaId"), "expenseItem": ("expenseItems", "expenses", "itemId"),
+_STORE_APPLY_KINDS = {"pooja": ("poojas", "orders", "poojaId"), "expenseItem": ("expenseItems", "expenses", "itemId"),
                 "donationType": ("donationTypes", "donations", "typeId")}
 _REF_MASTER = {"orders": "poojas", "expenses": "expenseItems", "donations": "donationTypes"}
 
@@ -3058,7 +3058,7 @@ def _snapshot_fill(state: dict) -> dict:
 def _apply_fallback(state, kind, master_id, date_from, date_to, overwrite_overridden, commit):
     """Used until agent SNAP's apply_to_existing is merged. Same contract: rows are changed in place only
     when commit is True; returns (changed_rows, skipped_count)."""
-    mkind, rkind, ref = _APPLY_KINDS[kind]
+    mkind, rkind, ref = _STORE_APPLY_KINDS[kind]
     master = next((m for m in state[mkind] if m["id"] == master_id), None)
     if master is None:
         return [], 0
@@ -3089,7 +3089,9 @@ def _apply_fallback(state, kind, master_id, date_from, date_to, overwrite_overri
 
 
 def _apply_to_existing(*args):
-    return (globals().get("apply_to_existing") or _apply_fallback)(*args)
+    """Call the snapshot logic; it returns [(collection, row)], the store works with plain rows."""
+    changed, skipped = (globals().get("apply_to_existing") or _apply_fallback)(*args)
+    return [c[1] if isinstance(c, tuple) else c for c in changed], skipped
 
 
 def _coerce(kind: str, key: str, value):
@@ -3731,7 +3733,7 @@ class Store:
     def apply_master(self, kind: str, master_id: str, date_from: str, date_to: str, overwrite: bool,
                      dry_run: bool) -> dict:
         """The HTTP route's work: dry run, or backup + ONE transaction around apply_to_existing (agent SNAP)."""
-        mkind, rkind, _ref = _APPLY_KINDS[kind]
+        mkind, rkind, _ref = _STORE_APPLY_KINDS[kind]
         t0 = time.time()
         with _state_lock:
             if self.state is None:
@@ -4292,7 +4294,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": "Bad JSON."}, 400)
             kind = as_str(body.get("kind"))
             df, dt = as_str(body.get("dateFrom"))[:10], as_str(body.get("dateTo"))[:10]
-            if kind not in _APPLY_KINDS:
+            if kind not in _STORE_APPLY_KINDS:
                 return self._json({"error": "Unknown kind."}, 400)
             for d in (df, dt):
                 try:
