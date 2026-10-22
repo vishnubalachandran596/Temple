@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import io
 import json
 import os
 import re
@@ -1155,7 +1156,7 @@ def validate_orders(state: dict) -> str | None:
                         f"{person_label(clash.get('name'), lang_of(state)) or 'another devotee'}.")
     for d in state["donations"]:
         if not row_complete("donations", d):
-            return "Each donation needs date and payment mode."
+            return "Each donation needs date, type and payment mode."
     for e in state["expenses"]:
         has_any = e.get("person") or e.get("remarks")
         if has_any and not row_complete("expenses", e):
@@ -1220,7 +1221,7 @@ def row_complete(kind: str, row: dict) -> bool:
     if kind == "orders":
         return bool(row.get("date") and row.get("poojaId") and row.get("paymentMode"))
     if kind == "donations":
-        return bool(row.get("date") and row.get("paymentMode"))
+        return bool(row.get("date") and row.get("typeId") and row.get("paymentMode"))
     if kind == "expenses":
         return bool(row.get("date") and row.get("itemId") and row.get("person") and row.get("remarks"))
     raise ValueError(f"Unknown row kind: {kind}")
@@ -2671,7 +2672,105 @@ def _parse_open_workbook(wb) -> dict:
         st["fyStart"] = st["dateFrom"]
     if "dateTo" not in seen_settings:
         st["dateTo"] = ""
-    return normalize_state(state)
+    state = normalize_state(state)
+    ensure_donation_types(state)
+    return state
+
+
+GENERAL_TYPE = "General"
+
+
+def ensure_donation_types(state: dict) -> bool:
+    """Every donation has a type. Donations with none (no id and no saved name) get "General", which is added to
+    the donation types when missing. Drafts (placeholder rows) are left alone. True if anything changed."""
+    types = state.setdefault("donationTypes", [])
+    by_id = {as_str(t.get("id")): t for t in types}
+    bad = [d for d in state.get("donations") or []
+           if not d.get("draft") and not as_str(d.get("typeId")) and not as_str(d.get("typeName")).strip()]
+    bad += [d for d in state.get("donations") or []
+            if not d.get("draft") and as_str(d.get("typeId")) and as_str(d.get("typeId")) not in by_id
+            and not as_str(d.get("typeName")).strip()]
+    if not bad:
+        return False
+    gen = next((t for t in types if as_str(t.get("name")).strip().lower() == GENERAL_TYPE.lower()), None)
+    if gen is None:
+        gen = {"id": new_id(), "name": GENERAL_TYPE, "nameMl": default_ml_name(GENERAL_TYPE)}
+        types.append(gen)
+        types.sort(key=lambda t: as_str(t.get("name")).lower())
+    for d in bad:
+        d["typeId"] = as_str(gen.get("id"))
+        d["typeName"] = as_str(gen.get("name"))
+        d["typeNameMl"] = as_str(gen.get("nameMl"))
+    return True
+
+
+def print_workbook_bytes(spec: dict) -> bytes:
+    """The Print button's Excel: what the page shows, as plain tables. spec = {title, subtitle, tables:[{caption,
+    headers, rows, numCols (indexes written as numbers), totals (optional last row)}]}. Text is written as given
+    (English or Malayalam)."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill, Border, Side
+    from openpyxl.utils import get_column_letter
+    wb = Workbook()
+    ws = wb.active
+    ws.title = (as_str(spec.get("sheet")) or "Print")[:31] or "Print"
+    thin = Side(style="thin", color="C9B8A3")
+    box = Border(left=thin, right=thin, top=thin, bottom=thin)
+    head_fill = PatternFill("solid", fgColor="7A1F1F")
+    r = 1
+    for text, size in ((spec.get("title"), 16), (spec.get("subtitle"), 11)):
+        if as_str(text):
+            c = ws.cell(row=r, column=1, value=as_str(text))
+            c.font = Font(bold=size > 11, size=size)
+            r += 1
+    r += 1
+    widths: dict = {}
+    for tbl in (spec.get("tables") or [])[:30]:
+        headers = [as_str(h) for h in tbl.get("headers") or []][:40]
+        if as_str(tbl.get("caption")):
+            ws.cell(row=r, column=1, value=as_str(tbl.get("caption"))).font = Font(bold=True, size=12)
+            r += 1
+        nums = {int(i) for i in tbl.get("numCols") or [] if isinstance(i, (int, float))}
+        for j, h in enumerate(headers, 1):
+            c = ws.cell(row=r, column=j, value=h)
+            c.font = Font(bold=True, color="FFFFFF")
+            c.fill = head_fill
+            c.border = box
+            c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            widths[j] = max(widths.get(j, 8), min(len(h) + 2, 40))
+        r += 1
+        rows = [list(x) for x in (tbl.get("rows") or [])[:200000] if isinstance(x, list)]
+        if tbl.get("totals"):
+            rows.append(list(tbl["totals"]))
+        for k, row in enumerate(rows):
+            is_total = bool(tbl.get("totals")) and k == len(rows) - 1
+            for j, v in enumerate(row[:len(headers) or 40], 1):
+                if (j - 1) in nums:
+                    try:
+                        v = float(v) if v not in (None, "") else None
+                    except (TypeError, ValueError):
+                        v = as_str(v)
+                else:
+                    v = as_str(v) if v is not None else ""
+                c = ws.cell(row=r, column=j, value=v)
+                c.border = box
+                if (j - 1) in nums and isinstance(v, float):
+                    c.number_format = "#,##0.00"
+                    c.alignment = Alignment(horizontal="right")
+                if is_total:
+                    c.font = Font(bold=True)
+                widths[j] = max(widths.get(j, 8), min(len(as_str(v)) + 2, 48))
+            r += 1
+        r += 1
+    for j, w in widths.items():
+        ws.column_dimensions[get_column_letter(j)].width = w
+    ws.page_setup.orientation = "landscape"
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
 
 
 def parse_multipart(handler) -> tuple[str, bytes]:
@@ -3039,7 +3138,7 @@ def _row_complete_fallback(kind: str, row: dict) -> bool:
     if kind == "orders":
         return bool(row.get("date") and row.get("poojaId") and row.get("paymentMode"))
     if kind == "donations":
-        return bool(row.get("date") and row.get("paymentMode"))
+        return bool(row.get("date") and row.get("typeId") and row.get("paymentMode"))
     if kind == "expenses":
         return bool(row.get("date") and row.get("itemId") and row.get("person") and row.get("remarks"))
     return True
@@ -3960,7 +4059,9 @@ class Store:
         if source == "excel":
             return self._keep_row_order(parse_workbook(self.root / "operating.xlsx"))
         with (self.root / "state.json").open(encoding="utf-8") as f:
-            return normalize_state(json.load(f))
+            state = normalize_state(json.load(f))
+        ensure_donation_types(state)
+        return state
 
     def _migrate(self) -> str:
         t0 = time.time()
@@ -4492,6 +4593,21 @@ class Handler(BaseHTTPRequestHandler):
             dest = data_dir() / "backups" / name
             dest.write_bytes(operating_path().read_bytes())
             return self._json({"ok": True, "file": name})
+        if path == "/api/print-excel":
+            try:
+                spec = self._read_json()
+                raw = print_workbook_bytes(spec if isinstance(spec, dict) else {})
+            except Exception as exc:
+                return self._json({"error": f"Could not build the Excel file: {exc}"}, 400)
+            spec = spec if isinstance(spec, dict) else {}
+            name = f"Temple_{re.sub(r'[^A-Za-z0-9]+', '_', as_str(spec.get('sheet')) or 'Print').strip('_') or 'Print'}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
+            try:  # app-window mode saves a copy of this file from data/exports through a save dialog
+                out = data_dir() / "exports"
+                out.mkdir(parents=True, exist_ok=True)
+                (out / name).write_bytes(raw)
+            except OSError:
+                pass
+            return self._bytes(raw, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", filename=name)
         if path == "/api/save-excel":
             write_operating_excel()
             return self._json({"ok": not _excel_error, "meta": public_meta(), "error": _excel_error})

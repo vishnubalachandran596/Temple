@@ -95,6 +95,7 @@ Seeded masters are empty. Opening cash/bank start at 0. Header **From / To** is 
 | PUT `/api/state` | yes | replace everything in one transaction (Create/Import/tests); normalise, validate, assign receipts |
 | POST `/api/apply` | yes | "Apply to existing entries": `{kind,id,dateFrom,dateTo,overwriteOverridden,dryRun}`; backup first, one transaction |
 | GET `/api/export` | yes | new workbook for the From–To range (never overwrites `operating.xlsx`) |
+| POST `/api/print-excel` | yes | Excel of the page on screen (JSON model in, .xlsx out; copy kept in `data/exports/`) |
 | POST `/api/create` | yes | Create new Excel (empty masters) |
 | POST `/api/import`, `/api/open-another` | yes | Use existing Excel / header Open (multipart `file`) |
 | POST `/api/combine` | yes | merge another Temple workbook after checks (backup first) |

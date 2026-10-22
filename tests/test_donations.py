@@ -12,9 +12,10 @@ def books(app):
     st["settings"].update(dateFrom="2026-04-01", dateTo="2027-03-31", fyStart="2026-04-01",
                           openingCash=100, openingBank=1000)
     st["orders"] = [{"id": "o1", "date": "2026-10-01", "poojaId": "p1", "amount": 30, "paymentMode": "Cash"}]
+    st["donationTypes"] = [{"id": "t1", "name": "General", "nameMl": "ജനറൽ"}]
     st["donations"] = [
-        {"id": "d1", "date": "2026-10-02", "amount": 500, "paymentMode": "UPI"},
-        {"id": "d2", "date": "2026-10-03", "amount": 75.5, "paymentMode": "Cash", "name": "Meera",
+        {"id": "d1", "date": "2026-10-02", "amount": 500, "paymentMode": "UPI", "typeId": "t1"},
+        {"id": "d2", "date": "2026-10-03", "amount": 75.5, "paymentMode": "Cash", "typeId": "t1", "name": "Meera",
          "nakshathra": "Rohini", "remarks": "lamp"},
     ]
     return app.normalize_state(st)
@@ -119,3 +120,39 @@ def test_type_survives_excel_roundtrip_and_combine(tmp_path):
     names = {t["id"]: t["name"] for t in merged["donationTypes"]}
     assert sorted(names[d["typeId"]] for d in merged["donations"]) == [
         "Annadanam", "Gold plating", "Temple renovation", "Temple renovation"]
+
+
+def test_donation_needs_a_type():
+    app, _ = load_app(Signer())
+    st = books(app)
+    st["donations"][0]["typeId"] = ""
+    assert "type" in app.validate_orders(st).lower()
+
+
+def test_donations_without_a_type_get_general():
+    app, _ = load_app(Signer())
+    st = app.seed_state()
+    st["donations"] = [{"id": "d1", "date": "2026-10-02", "amount": 5, "paymentMode": "Cash"},
+                       {"id": "d2", "date": "2026-10-03", "amount": 6, "paymentMode": "Cash", "typeName": "Temple fund"}]
+    st = app.normalize_state(st)
+    assert app.ensure_donation_types(st) is True
+    gen = [t for t in st["donationTypes"] if t["name"] == "General"]
+    assert len(gen) == 1 and gen[0]["nameMl"]
+    assert st["donations"][0]["typeId"] == gen[0]["id"] and st["donations"][0]["typeName"] == "General"
+    assert st["donations"][1]["typeId"] == "" and st["donations"][1]["typeName"] == "Temple fund"   # has its own name
+    assert app.ensure_donation_types(st) is False
+
+
+def test_print_workbook_bytes_roundtrip():
+    import io as _io
+    from openpyxl import load_workbook
+    app, _ = load_app(Signer())
+    raw = app.print_workbook_bytes({"title": "Orders · 5 Oct 2026", "subtitle": "Temple", "sheet": "Orders",
+                                    "tables": [{"headers": ["Date", "Name", "Amount"],
+                                                "rows": [["2026-10-05", "രവി", "150"], ["2026-10-05", "Devi", 75.5]],
+                                                "numCols": [2], "totals": ["", "Total", 225.5]}]})
+    ws = load_workbook(_io.BytesIO(raw)).active
+    vals = [[c.value for c in row] for row in ws.iter_rows()]
+    assert vals[0][0] == "Orders · 5 Oct 2026"
+    assert ["2026-10-05", "രവി", 150.0] in vals
+    assert vals[-1][1:] == ["Total", 225.5]

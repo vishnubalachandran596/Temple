@@ -156,8 +156,11 @@ def test_drafts_never_burn_receipts(store_env):
     r = st.apply_ops([{"op": "update", "kind": "orders", "id": b, "fields": {"poojaId": pid, "paymentMode": "Cash"}}])
     assert r["rows"]["orders"][b]["receiptNo"] == start and r["rows"]["orders"][b]["draft"] is False
     assert r["settings"]["nextReceipt"] == start + 1
-    # a donation completes with date + payment mode, shares the series
+    # a donation completes with date + type + payment mode, shares the series
     r = st.apply_ops([{"op": "update", "kind": "donations", "id": c, "fields": {"paymentMode": "UPI", "amount": 10}}])
+    assert r["rows"]["donations"][c]["draft"] is True and r["rows"]["donations"][c]["receiptNo"] == 0   # no type yet
+    tid = str(app.STATE["donationTypes"][0]["id"])
+    r = st.apply_ops([{"op": "update", "kind": "donations", "id": c, "fields": {"typeId": tid}}])
     assert r["rows"]["donations"][c]["receiptNo"] == start + 1
     # editing a finished row never takes a new number; deleting a draft burns nothing
     st.apply_ops([{"op": "update", "kind": "orders", "id": b, "fields": {"name": "X"}}, {"op": "delete", "kind": "orders", "id": a}])

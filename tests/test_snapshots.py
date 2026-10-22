@@ -82,8 +82,9 @@ def test_snapshot_fill_only_fills_empty():
 def test_row_complete():
     assert app.row_complete("orders", {"date": "d", "poojaId": "1", "paymentMode": "Cash"})
     assert not app.row_complete("orders", {"date": "d", "poojaId": "", "paymentMode": "Cash"})
-    assert app.row_complete("donations", {"date": "d", "paymentMode": "Cash"})
-    assert not app.row_complete("donations", {"date": "", "paymentMode": "Cash"})
+    assert app.row_complete("donations", {"date": "d", "typeId": "1", "paymentMode": "Cash"})
+    assert not app.row_complete("donations", {"date": "", "typeId": "1", "paymentMode": "Cash"})
+    assert not app.row_complete("donations", {"date": "d", "typeId": "", "paymentMode": "Cash"})
     assert app.row_complete("expenses", {"date": "d", "itemId": "1", "person": "p", "remarks": "r"})
     assert not app.row_complete("expenses", {"date": "d", "itemId": "1", "person": "p", "remarks": ""})
     assert "needs date, pooja" in app.validate_orders(

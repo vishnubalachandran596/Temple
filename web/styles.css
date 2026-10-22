@@ -345,3 +345,7 @@ tr.row-new td { animation: rowflash 1.6s ease-out; }
   .upgrade-dots span, .progress.indeterminate > div { animation: none; }
   .progress.indeterminate > div { width: 100%; left: 0; opacity: 0.5; }
 }
+
+/* Orders / Donations / Expenses type filter */
+.entry-filter { gap: 0.4rem; }
+.entry-filter .combo-host { min-width: 10rem; }

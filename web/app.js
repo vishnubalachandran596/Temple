@@ -163,6 +163,9 @@
       periodClash: "This pooja is already booked for that period. Change the date or pooja.",
       delete: "Delete",
       all: "All",
+      print: "Print (Excel)",
+      printed: "Excel file ready",
+      general: "General",
       noMatches: "No matches",
       noRows: "No rows",
       opening: "Opening",
@@ -319,6 +322,9 @@
       periodClash: "ഈ പൂജ ആ കാലത്തിന് മുമ്പേ ബുക്ക് ചെയ്തിട്ടുണ്ട്. തീയതി അല്ലെങ്കിൽ പൂജ മാറ്റുക.",
       delete: "നീക്കം",
       all: "എല്ലാം",
+      print: "പ്രിന്റ് (Excel)",
+      printed: "Excel ഫയൽ തയ്യാർ",
+      general: "ജനറൽ",
       noMatches: "ഒന്നും കണ്ടില്ല",
       noRows: "ഒന്നുമില്ല",
       opening: "തുടക്കം",
@@ -407,16 +413,20 @@
       .map((g) => [(spec.prefix || "") + g.label, g.cnt, g.amt]);
   }
   // One income row per donation type name (alphabetical), plus one for donations without a type.
-  function donationPivotRows(pred) {
+  function generalLabel() {
+    return displayName({ name: "General", nameMl: I18N.ml.general });
+  }
+  // filterId: show one donation type only. Donations without any type count as "General".
+  function donationPivotRows(pred, filterId) {
     const list = liveDonations().filter(pred);
     const typed = list.filter((d) => S(d.typeName) || donationTypeById(d.typeId));
     const rows = pivotRows(state.donationTypes || [], typed, {
       idKey: "typeId", nameKey: "typeName", mlKey: "typeNameMl", masterOf: donationTypeById,
-      prefix: donationLabel() + " · ",
+      prefix: donationLabel() + " · ", filterId,
     });
-    const loose = list.filter((d) => !(S(d.typeName) || donationTypeById(d.typeId)));
-    if (loose.length || !(state.donationTypes || []).length) {
-      rows.push([donationLabel(), loose.length, loose.reduce((a, d) => a + Number(d.amount || 0), 0)]);
+    const loose = filterId ? [] : list.filter((d) => !(S(d.typeName) || donationTypeById(d.typeId)));
+    if (loose.length) {
+      rows.push([donationLabel() + " · " + generalLabel(), loose.length, loose.reduce((a, d) => a + Number(d.amount || 0), 0)]);
     }
     return rows;
   }
@@ -874,6 +884,11 @@
     if (exp) {
       exp.title = t("export");
       exp.setAttribute("aria-label", t("export"));
+    }
+    const prt = $("btn-print");
+    if (prt) {
+      prt.title = t("print");
+      prt.setAttribute("aria-label", t("print"));
     }
     const quit = $("btn-quit");
     if (quit) {
@@ -2096,8 +2111,72 @@
     if (view === "monthly") return d.slice(0, 7) === workMonth() && inPeriod(d);
     return inPeriod(d);
   }
+  // Orders / Donations / Expenses can also be narrowed to one pooja / donation type / expense item.
+  const typeFilter = { orders: "", donations: "", expenses: "" };
+  const FILTER = {
+    orders: { key: "poojaId", label: "colPooja", masters: () => state.poojas || [], snap: applyPoojaToRow },
+    donations: { key: "typeId", label: "colDonationType", masters: () => state.donationTypes || [], snap: applyTypeToRow },
+    expenses: { key: "itemId", label: "colExpense", masters: () => state.expenseItems || [], snap: applyItemToRow },
+  };
   function scopedRows(kind) {
-    return KIND[kind].list().filter((r) => inScope(kind, r));
+    const f = typeFilter[kind];
+    const key = FILTER[kind].key;
+    // day / month are resolved once (workMonth() scans every row, so it must not run per row)
+    const view = scope[kind];
+    const day = view === "daily" ? workDay() : "";
+    const month = view === "monthly" ? workMonth() : "";
+    const df = periodFrom();
+    const dt = periodTo();
+    const within = (d) => (!df || d >= df) && (!dt || d <= dt);
+    return KIND[kind].list().filter((r) => {
+      if (f && S(r[key]) !== f) return false;
+      const d = S(r.date).slice(0, 10);
+      if (d.length < 10) return true;
+      if (view === "daily") return d === day;
+      if (view === "monthly") return d.slice(0, 7) === month && within(d);
+      return within(d);
+    });
+  }
+  function applyPoojaToRow(row, p) {
+    row.poojaId = p ? p.id : "";
+    row.poojaName = p ? S(p.name) : "";
+    row.poojaNameMl = p ? S(p.nameMl) : "";
+    row.frequency = p ? S(p.frequency) : "";
+    row.amount = p ? Number(p.price || 0) : 0;
+    row.amountOverridden = false;
+  }
+  function applyTypeToRow(row, tp) {
+    row.typeId = tp ? tp.id : "";
+    row.typeName = tp ? S(tp.name) : "";
+    row.typeNameMl = tp ? S(tp.nameMl) : "";
+  }
+  function applyItemToRow(row, item) {
+    row.itemId = item ? item.id : "";
+    row.itemName = item ? S(item.name) : "";
+    row.itemNameMl = item ? S(item.nameMl) : "";
+    row.amount = item ? Number(item.price || 0) : 0;
+    row.amountOverridden = false;
+  }
+  function mountEntryFilter(kind) {
+    const host = $(KIND[kind].id + "-filter");
+    if (!host) return;
+    const spec = FILTER[kind];
+    const masters = spec.masters();
+    if (typeFilter[kind] && !masters.some((m) => m.id === typeFilter[kind])) typeFilter[kind] = "";
+    host.innerHTML = "";
+    const lab = document.createElement("span");
+    lab.className = "muted";
+    lab.textContent = t(spec.label);
+    const box = document.createElement("div");
+    box.className = "combo-host";
+    box.appendChild(
+      combo(masters.map(itemOption), typeFilter[kind], (id) => {
+        typeFilter[kind] = id;
+        shown[kind] = PAGE_ROWS;
+        KIND[kind].render();
+      }, { allowEmpty: true, emptyLabel: t("all") })
+    );
+    host.append(lab, box);
   }
 
   function updateScopeUI(kind, rows) {
@@ -2126,6 +2205,7 @@
   function mountScope(kind) {
     if (!state) return;
     const id = KIND[kind].id;
+    mountEntryFilter(kind);
     const host = $(id + "-scope");
     host.innerHTML = "";
     const view = scope[kind];
@@ -2487,7 +2567,7 @@
       row.typeName = tp ? S(tp.name) : "";
       row.typeNameMl = tp ? S(tp.nameMl) : "";
       scheduleSave();
-    }, { allowEmpty: true, emptyLabel: "—", label: typeLabel(d) });
+    }, { label: typeLabel(d) });
     const amount = document.createElement("input");
     amount.type = "number";
     amount.min = "0";
@@ -2674,6 +2754,10 @@
     if (years.length && !years.some((y) => y.id === filters.year)) filters.year = years[years.length - 1].id;
     mountFilter("flt-month", months, "month", false, renderMonthPivot);
     mountFilter("flt-year", years, "year", false, renderYearPivot);
+    const dtypes = (state.donationTypes || []).map(itemOption);
+    mountFilter("flt-donation", dtypes, "donation", true, renderMonthPivot);
+    mountFilter("flt-year-donation", dtypes, "yearDonation", true, renderYearPivot);
+    mountFilter("flt-day-donation", dtypes, "dayDonation", true, renderDayPivot);
     mountFilter("flt-pooja", poojas, "pooja", true, renderMonthPivot);
     mountFilter("flt-expense", items, "expense", true, renderMonthPivot);
     mountFilter("flt-year-pooja", poojas, "yearPooja", true, renderYearPivot);
@@ -2761,6 +2845,7 @@
     }
     const pid = filters.dayPooja;
     const eid = filters.dayExpense;
+    const did = filters.dayDonation;
     const { cash, bank } = openingAt(day);
     let cashIn = 0;
     let cashOut = 0;
@@ -2788,7 +2873,9 @@
       closingBank: bank + bankIn - bankOut,
       closingTotal: cash + cashIn - cashOut + bank + bankIn - bankOut,
     };
-    const shownOrders = dayOrders.filter((o) => !pid || o.poojaId === pid); // a pooja filter hides donations
+    // a pooja filter hides donations; a donation-type filter hides orders; both chosen shows both
+    const shownOrders = dayOrders.filter((o) =>
+      isDonation(o) ? (did ? o.typeId === did : !pid) : pid ? o.poojaId === pid : !did);
     const shownExpenses = dayExpenses.filter((e) => !eid || e.itemId === eid);
     const incTotal = shownOrders.reduce((a, o) => a + Number(o.amount || 0), 0);
     const expTotal = shownExpenses.reduce((a, e) => a + Number(e.amount || 0), 0);
@@ -2968,6 +3055,7 @@
     const ym = filters.month;
     const pid = filters.pooja;
     const eid = filters.expense;
+    const did = filters.donation;
     if (!ym) {
       $("month-boxes").innerHTML = "";
       $("month-closing").innerHTML = "";
@@ -2977,12 +3065,13 @@
     }
     const box = localMonthBox(ym);
     const inMonth = (r) => (r.date || "").slice(0, 7) === ym && inPeriod(r.date);
-    const incRows = pivotRows(state.poojas || [], liveOrders().filter(inMonth), {
+    // a donation-type filter hides the orders (unless a pooja is chosen too); a pooja filter hides donations
+    const incRows = did && !pid ? [] : pivotRows(state.poojas || [], liveOrders().filter(inMonth), {
       idKey: "poojaId", nameKey: "poojaName", mlKey: "poojaNameMl", masterOf: poojaById, filterId: pid,
     });
     let incTotal = incRows.reduce((a, r) => a + r[2], 0);
-    if (!pid) {
-      donationPivotRows(inMonth).forEach((r) => {
+    if (!pid || did) {
+      donationPivotRows(inMonth, did).forEach((r) => {
         incRows.push(r);
         incTotal += r[2];
       });
@@ -3001,14 +3090,15 @@
     if (!state) return;
     const pid = filters.yearPooja;
     const eid = filters.yearExpense;
+    const did = filters.yearDonation;
     const box = localPeriodBox();
     const inYear = (r) => inPeriod(r.date);
-    const incRows = pivotRows(state.poojas || [], liveOrders().filter(inYear), {
+    const incRows = did && !pid ? [] : pivotRows(state.poojas || [], liveOrders().filter(inYear), {
       idKey: "poojaId", nameKey: "poojaName", mlKey: "poojaNameMl", masterOf: poojaById, filterId: pid,
     });
     let incTotal = incRows.reduce((a, r) => a + r[2], 0);
-    if (!pid) {
-      donationPivotRows(inYear).forEach((r) => {
+    if (!pid || did) {
+      donationPivotRows(inYear, did).forEach((r) => {
         incRows.push(r);
         incTotal += r[2];
       });
@@ -3126,8 +3216,9 @@
     if (scope.orders !== "daily") return;
     const day = workDay();
     const id = tmpId();
-    // a blank draft: the pooja is picked on the row (that completes it and numbers its receipt)
-    state.orders.push({
+    // a blank draft: the pooja is picked on the row (that completes it and numbers its receipt);
+    // with a pooja filter on, the new row starts as that pooja so it stays in view
+    const row0 = {
       id,
       date: day,
       poojaId: "",
@@ -3144,7 +3235,9 @@
       paymentMode: "Cash",
       refNumber: "",
       receiptNo: 0,
-    });
+    };
+    if (typeFilter.orders) applyPoojaToRow(row0, poojaById(typeFilter.orders));
+    state.orders.push(row0);
     scheduleSaveNow();
     renderOrders();
     focusNewRow("order-body", id);
@@ -3153,8 +3246,17 @@
     if (scope.donations !== "daily") return;
     const day = workDay();
     const id = tmpId();
-    const tp = (state.donationTypes || [])[0];
     if (!state.donations) state.donations = [];
+    if (!state.donationTypes) state.donationTypes = [];
+    // the type is mandatory: the filtered type, else "General" (added when there is no such type yet)
+    let tp = typeFilter.donations ? donationTypeById(typeFilter.donations) : null;
+    if (!tp) tp = state.donationTypes.find((x) => S(x.name).toLowerCase() === "general") || null;
+    if (!tp && !state.donationTypes.length) {
+      tp = { id: tmpId(), name: "General", nameMl: I18N.ml.general, frequency: "" };
+      state.donationTypes.push(tp);
+      renderDonationTypes();
+    }
+    if (!tp) tp = state.donationTypes[0];
     state.donations.push({
       id,
       date: day,
@@ -3178,7 +3280,7 @@
     if (scope.expenses !== "daily") return;
     const day = workDay();
     const id = tmpId();
-    state.expenses.push({
+    const row0 = {
       id,
       date: day,
       itemId: "",
@@ -3190,7 +3292,9 @@
       personMl: "",
       remarks: "",
       paymentMode: "Cash",
-    });
+    };
+    if (typeFilter.expenses) applyItemToRow(row0, itemById(typeFilter.expenses));
+    state.expenses.push(row0);
     scheduleSaveNow();
     renderExpenses();
     focusNewRow("expense-body", id);
@@ -3358,6 +3462,125 @@
       busyEnd();
     }
   });
+
+  // --- Print: the page on screen as an Excel file -------------------------------------------
+  function activeTabName() {
+    const b = document.querySelector(".tab.on");
+    return b ? b.dataset.tab : "";
+  }
+  function scopeCaption(kind) {
+    const view = scope[kind];
+    if (view === "daily") return formatIso(workDay());
+    if (view === "monthly") return monthLabel(scope.month);
+    return $("fy-line").textContent || `${formatIso(periodFrom())} – ${formatIso(periodTo())}`;
+  }
+  function entryTable(kind) {
+    const rows = scopedRows(kind).filter((r) => !r.draft);
+    rows.sort((a, b) => S(a.date).localeCompare(S(b.date)));
+    let headers, map, sumIdx;
+    if (kind === "orders") {
+      headers = ["colDate", "colReceipt", "colPooja", "colPeriod", "colAmount", "colName", "colNakshathra", "colPayment", "colRef"].map(t);
+      map = (o) => {
+        const [a, b] = periodBounds(o, poojaById(o.poojaId));
+        return [S(o.date).slice(0, 10), o.receiptNo || "", poojaLabel(o), a && b && a !== b ? `${a} – ${b}` : "", Number(o.amount || 0),
+          S(o.name), S(o.nakshathra), S(o.paymentMode), S(o.refNumber)];
+      };
+      sumIdx = 4;
+    } else if (kind === "donations") {
+      headers = ["colDate", "colReceipt", "colDonationType", "colAmount", "colName", "colNakshathra", "colPayment", "colRef", "colRemarks"].map(t);
+      map = (d) => [S(d.date).slice(0, 10), d.receiptNo || "", typeLabel(d) || generalLabel(), Number(d.amount || 0),
+        S(d.name), S(d.nakshathra), S(d.paymentMode), S(d.refNumber), S(d.remarks)];
+      sumIdx = 3;
+    } else {
+      headers = ["colDate", "colExpense", "colAmount", "colPerson", "colPayment", "colRemarks"].map(t);
+      map = (e) => [S(e.date).slice(0, 10), itemLabel(e), Number(e.amount || 0), S(e.person), S(e.paymentMode), S(e.remarks)];
+      sumIdx = 2;
+    }
+    const out = rows.map(map);
+    const total = out.reduce((a, r) => a + r[sumIdx], 0);
+    const totals = headers.map(() => "");
+    totals[sumIdx - 1] = t("total") || "Total";
+    totals[sumIdx] = total;
+    return { headers, rows: out, numCols: [sumIdx], totals, count: out.length };
+  }
+  // Read the visible tables of a panel (pivots, masters) exactly as shown
+  function domTables(panel) {
+    const tables = [];
+    panel.querySelectorAll("table").forEach((tbl) => {
+      if (!tbl.offsetParent) return; // hidden view
+      const headers = [...tbl.querySelectorAll("thead th")].map((th) => th.textContent.trim());
+      const cellText = (td) => {
+        const f = td.querySelector("input,select,textarea");
+        if (f && f.type !== "checkbox") return (f.value || "").trim();
+        if (f && f.type === "checkbox") return f.checked ? "Yes" : "";
+        return td.textContent.replace(/\s+/g, " ").trim();
+      };
+      const body = [...tbl.querySelectorAll("tbody tr")].map((tr) => [...tr.children].map(cellText));
+      // the trailing action column (delete buttons) has an empty header: drop it
+      const keep = headers.map((h, i) => (h || body.some((r) => r[i])) ? i : -1).filter((i) => i >= 0);
+      const num = (v) => /^-?[\d,]+(\.\d+)?$/.test(v) && v.replace(/,/g, "") === String(Number(v.replace(/,/g, "")));
+      const rows = body.map((r) => keep.map((i) => { const v = r[i] || ""; return num(v) ? Number(v.replace(/,/g, "")) : v; }));
+      let cap = "";
+      const h3 = tbl.closest("div,section") && tbl.closest("div,section").previousElementSibling;
+      if (h3 && /^H[2-4]$/.test(h3.tagName)) cap = h3.textContent.replace(/\s+/g, " ").trim();
+      const numCols = keep.map((_, j) => j).filter((j) => rows.length && rows.every((r) => r[j] === "" || typeof r[j] === "number"));
+      tables.push({ caption: cap, headers: keep.map((i) => headers[i] || ""), rows, numCols });
+    });
+    return tables;
+  }
+  function buildPrintSpec() {
+    const tab = activeTabName();
+    const tabBtn = document.querySelector(".tab.on");
+    const name = tabBtn ? tabBtn.textContent.trim() : "Print";
+    const kind = { orders: "orders", donations: "donations", expenses: "expenses" }[tab];
+    const meta = (state.settings && state.settings.templeName) || "";
+    if (kind) {
+      const tb = entryTable(kind);
+      const f = typeFilter[kind];
+      const fm = f ? FILTER[kind].masters().find((m) => m.id === f) : null;
+      const sub = [scopeCaption(kind), fm ? `${t(FILTER[kind].label)}: ${displayName(fm)}` : ""].filter(Boolean).join(" · ");
+      return { sheet: name, title: `${name} · ${sub}`, subtitle: meta, tables: [tb] };
+    }
+    const panel = document.getElementById("tab-" + tab);
+    return { sheet: name, title: name, subtitle: meta, tables: panel ? domTables(panel) : [] };
+  }
+  async function printExcel() {
+    if (blocked || !state) return;
+    busyStart(t("exporting"));
+    try {
+      if (!(await flushEdits())) throw new Error($("banner").textContent || t("notSavedExport"));
+      const spec = buildPrintSpec();
+      const res = await fetch("/api/print-excel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(spec),
+      });
+      if (!res.ok) {
+        let msg = "Print failed";
+        try { msg = (await res.json()).error || msg; } catch (_) {}
+        throw new Error(msg);
+      }
+      const blob = await res.blob();
+      const m = (res.headers.get("Content-Disposition") || "").match(/filename="([^"]+)"/);
+      const fname = m ? m[1] : "Temple_Print.xlsx";
+      if (window.pywebview && window.pywebview.api && window.pywebview.api.save_copy) {
+        const saved = await window.pywebview.api.save_copy(fname);
+        if (saved) showBanner(t("printed"));
+        return;
+      }
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = fname;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      showBanner(t("printed"));
+    } catch (err) {
+      showBanner(err.message, true);
+    } finally {
+      busyEnd();
+    }
+  }
+  $("btn-print").addEventListener("click", printExcel);
 
   // Links that must open in the real browser when running in the app window.
   document.addEventListener("click", (e) => {

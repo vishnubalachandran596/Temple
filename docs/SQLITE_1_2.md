@@ -43,7 +43,7 @@ Stack rules still apply (AGENTS.md): one Python file `app.py` (stdlib + openpyxl
 `settings(key PRIMARY KEY, value)` JSON values. `poojas`, `expense_items`, `donation_types` (id, pos, name, name_ml, + their fields). `orders`, `expenses`, `donations`: one column per STATE field (snake_case) + `pos REAL`, `draft INTEGER`, `extra TEXT` (JSON of any unknown fields so nothing is lost). Indexes on `date`, and `pooja_id`/`item_id`/`type_id`. Meta in `settings` (`schema`, `migrated_from`, `migrated_at`).
 
 ## 5. Migration (first launch after update, `Store.migrate_if_needed()`)
-1. Trigger: `temple.db` missing/empty (no `schema` meta). Source: `data/operating.xlsx` FIRST (`parse_workbook`), else `data/state.json` (`normalize_state`), else nothing (fresh install -> setup screen).
+1. Trigger: `temple.db` missing/empty (no `schema` meta). Source: `data/operating.xlsx` FIRST (`parse_workbook`), else `data/state.json` (`normalize_state`), else nothing (fresh install -> setup screen). NO merging of the two. Entry sheets are read in sheet order (row order = book order; no rowOrder column); a legacy date-sorted Excel uses state.json only as an order hint. After verification `state.json` is deleted (a copy stays in `backups/pre-sqlite_*`).
 2. Back up both files untouched to `data/backups/pre-sqlite_<timestamp>/`. Never delete the old files.
 3. Fill snapshots from the then-current masters on every row (so screens look the same), assign new integer ids to masters and rows in sheet order (map old string ids -> new ids, remap `poojaId`/`itemId`/`typeId`), preserve `receiptNo` and `settings.nextReceipt` exactly, set `pos`.
 4. Everything in ONE transaction into a TEMP db file (`temple.db.migrating`), verify (row counts per table, sum of amounts per table, set of receipt numbers, masters count, `PRAGMA integrity_check`) against the source dict, then atomically rename to `temple.db`. Any failure: delete the temp file, record the error, fall back to the other source (excel -> json); if both fail show a fatal message (old files untouched).
@@ -51,7 +51,7 @@ Stack rules still apply (AGENTS.md): one Python file `app.py` (stdlib + openpyxl
 6. Data location logic (`data_dir()`) unchanged.
 
 ## 6. Excel and backups
-- Excel is ONE-WAY: `operating.xlsx` (reference copy) is rebuilt in a background thread ~60 s after the last edit and once on window close; the first snapshot of each day is also copied to `data/backups/operating_YYYYMMDD.xlsx` (keep 30 days). Never read back; remove the focus reload; `maybe_reload_excel` is deleted.
+- Excel is ONE-WAY: `operating.xlsx` (reference copy) is rebuilt in a background thread after transactions (at most every 5 s) and once on window close; the first snapshot of each day is also copied to `data/backups/operating_YYYYMMDD.xlsx` (keep 30 days). Never read back; `maybe_reload_excel` is deleted. Transaction tracking lives in `settings` rows (`last_txn_id`, `last_txn_time`, `last_excel_txn_id`, `last_excel_time`, `last_export_txn_id`, `last_export_file`); Export rebuilds only if something changed since the last export, otherwise it reuses the last file.
 - Rolling DB backups: SQLite backup API to `data/backups/temple_YYYYMMDD_HHMMSS.db` at most every 10 minutes while editing and on close, keep the last 5.
 - `build_workbook` uses row snapshots for names (fallback to masters) and pivot grouping by snapshot name; Orders/Expenses/Donations sheets gain `poojaName`/`itemName`/`typeName` from the snapshot (already columns) and `amountOverridden` helper columns are NOT exported.
 - `parse_workbook` (Open / migration) maps rows to masters by id, then by name; snapshot fields come from the row's name columns, else the master.
@@ -70,3 +70,10 @@ Same checks as today (list ALL failures; add every row, no duplicate skipping). 
 
 ## 9. Tests (tests/ + scratchpad e2e)
 pytest suite (no network): store CRUD + ops atomicity, drafts and receipts, snapshot independence, apply-to-existing (range, overridden skip, dry run), migration (excel-first, json fallback, kill/corrupt mid-way, counts+sums+receipts identical, idempotent), Combine rollback, backups, one-way Excel. Playwright e2e against `python3 app.py` (TEMPLE_NO_BROWSER=1, port from TEMPLE_PORT): add/edit/delete rows of each type, Malayalam, scope views, pivots, Apply dialog, Combine, Export, reload persistence, upgrade screen with a legacy 10k data dir.
+
+
+## Print, type filters, donation type (1.2.0)
+- Header Print icon -> `POST /api/print-excel` with the page model (entry tabs: all rows of the day/month/year in view, narrowed by the type filter; pivots/masters: the visible tables). Result is an .xlsx (also copied to `data/exports/` so the app window's save dialog can offer it). No PDF.
+- Orders / Donations / Expenses have a type filter (pooja / donation type / expense item); new rows start as the filtered type. Pivots (Daily/Monthly/Yearly) have a donation-type filter.
+- Donation type is mandatory: untyped donations become "General" (created if missing) on load/migration; pivots label them General.
+- Scope filtering resolves day/month once per render (a per-row month lookup made the Monthly view take 35 s at 10k rows).
