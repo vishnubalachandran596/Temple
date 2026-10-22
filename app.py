@@ -3876,27 +3876,69 @@ class Store:
             _upg(upgrading=False, phase="failed", error=str(exc) or "Upgrade failed.",
                  message="Your data could not be upgraded.")
 
-    def _keep_row_order(self, state: dict) -> dict:
-        """The workbook lists rows by date; state.json (when present) remembers the order the user
-        built them in (e.g. a duplicate placed below its original). Keep that order for rows whose
-        ids exist in both; anything only in the Excel follows in its Excel order."""
+    _MERGE_FIELDS = {
+        "orders": ("date", "amount", "paymentMode", "refNumber", "nakshathra", "periodStart", "periodEnd",
+                   "poojaId", "receiptNo"),
+        "expenses": ("date", "amount", "paymentMode", "remarks", "itemId"),
+        "donations": ("date", "amount", "paymentMode", "refNumber", "remarks", "nakshathra", "typeId", "receiptNo"),
+    }
+    _NAME_FIELDS = {"orders": ("name", "nameMl"), "expenses": ("person", "personMl"),
+                    "donations": ("name", "nameMl")}
+
+    def _merge_excel_with_json(self, xl: dict) -> dict:
+        """Excel is the first source, but the Excel can be a little behind (a save in the last moments, or
+        an Excel left open) and in Malayalam mode its name columns are display labels. So when state.json
+        is also there: rows only in the JSON are kept (they were added after the last Excel write), rows
+        only in the Excel are kept (added by hand), rows in both take the Excel's values (hand edits win),
+        names stay from the JSON in Malayalam mode, and the order the user built the books in is kept."""
         try:
             with (self.root / "state.json").open(encoding="utf-8") as f:
-                old = json.load(f)
+                js = normalize_state(json.load(f))
         except Exception:
-            return state
+            return xl
+        ml_book = (xl.get("settings", {}).get("language") or js["settings"].get("language")) == "ml"
+        out = dict(xl)
         for kind in ("orders", "expenses", "donations"):
-            rank = {as_str(r.get("id")): i for i, r in enumerate(old.get(kind) or []) if isinstance(r, dict)}
-            if not rank:
-                continue
-            rows = state.get(kind) or []
-            inf = len(rank)
-            state[kind] = sorted(rows, key=lambda r: rank.get(as_str(r.get("id")), inf))
-        return state
+            xrows = {as_str(r.get("id")): r for r in xl.get(kind) or []}
+            merged, seen = [], set()
+            for jr in js.get(kind) or []:
+                rid = as_str(jr.get("id"))
+                xr = xrows.get(rid)
+                if xr is None:
+                    merged.append(jr)
+                else:
+                    row = dict(jr)
+                    for f in self._MERGE_FIELDS[kind]:
+                        if f in xr and xr.get(f) not in (None,) and xr.get(f) != jr.get(f):
+                            row[f] = xr[f]
+                    if not ml_book:
+                        for f in self._NAME_FIELDS[kind]:
+                            if as_str(xr.get(f)) != as_str(jr.get(f)):
+                                row[f] = xr.get(f)
+                    merged.append(row)
+                seen.add(rid)
+            merged.extend(r for rid, r in xrows.items() if rid not in seen)
+            out[kind] = merged
+        # masters: the Excel's, plus any the JSON has that the Excel lacks (matched by id, then name)
+        for kind in ("poojas", "expenseItems", "donationTypes"):
+            base = list(js.get(kind) or []) if ml_book else list(xl.get(kind) or [])
+            extra = list(xl.get(kind) or []) if ml_book else list(js.get(kind) or [])
+            ids = {as_str(m.get("id")) for m in base}
+            names = {as_str(m.get("name")).lower() for m in base}
+            for m in extra:
+                if as_str(m.get("id")) not in ids and as_str(m.get("name")).lower() not in names:
+                    base.append(m)
+            out[kind] = base
+        st = dict(js.get("settings") or {})
+        st.update({k: v for k, v in (xl.get("settings") or {}).items() if v not in (None, "")})
+        st["nextReceipt"] = max(int((xl.get("settings") or {}).get("nextReceipt") or 1),
+                                int((js.get("settings") or {}).get("nextReceipt") or 1))
+        out["settings"] = st
+        return out
 
     def _load_source(self, source: str) -> dict:
         if source == "excel":
-            return self._keep_row_order(parse_workbook(self.root / "operating.xlsx"))
+            return self._merge_excel_with_json(parse_workbook(self.root / "operating.xlsx"))
         with (self.root / "state.json").open(encoding="utf-8") as f:
             return normalize_state(json.load(f))
 
