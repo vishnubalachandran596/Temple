@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Temple Accounts</title>
-  <link rel="stylesheet" href="/styles.css?v=106" />
+  <link rel="stylesheet" href="/styles.css?v=107" />
 </head>
 <body>
   <div id="lock-screen" class="overlay hidden">
@@ -107,6 +107,42 @@
         <div id="combine-result-body"></div>
         <div class="setup-actions"><button type="button" class="btn primary" id="combine-close" data-i18n="close">Close</button></div>
       </div>
+    </div>
+  </div>
+
+  <div id="apply-screen" class="overlay hidden">
+    <div class="card apply-card" role="dialog" aria-modal="true" aria-labelledby="apply-title">
+      <h1 id="apply-title">Apply to existing entries</h1>
+      <p id="apply-what" class="muted"></p>
+      <div class="start-row apply-range">
+        <label><span>From</span>
+          <input type="date" id="apply-from" />
+        </label>
+        <label><span>To</span>
+          <input type="date" id="apply-to" />
+        </label>
+      </div>
+      <label class="apply-check" id="apply-over-wrap">
+        <input type="checkbox" id="apply-over" />
+        <span>Also overwrite amounts edited by hand</span>
+      </label>
+      <p id="apply-preview" class="apply-preview" aria-live="polite"></p>
+      <div class="setup-actions">
+        <button type="button" class="btn" id="apply-cancel">Cancel</button>
+        <button type="button" class="btn primary" id="apply-go" disabled>Apply</button>
+      </div>
+      <p id="apply-error" class="error"></p>
+    </div>
+  </div>
+
+  <div id="upgrade-screen" class="overlay hidden" role="alert" aria-live="polite">
+    <div class="card upgrade-card">
+      <div class="upgrade-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+      <h1>Upgrading your data</h1>
+      <p class="muted" id="upgrade-body">Temple Accounts is moving your books to a faster, safer store. Your files are not changed. Please keep this window open.</p>
+      <div class="progress indeterminate" id="upgrade-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"><div id="upgrade-fill"></div></div>
+      <p class="muted upgrade-line"><span id="upgrade-count"></span> <span id="upgrade-step"></span></p>
+      <p id="upgrade-error" class="error"></p>
     </div>
   </div>
 
@@ -439,6 +475,6 @@
       </div>
     </section>
   </div>
-  <script src="/app.js?v=114"></script>
+  <script src="/app.js?v=115"></script>
 </body>
 </html>

@@ -22,6 +22,12 @@
   let meta = { nakshathras: [], paymentModes: [], frequencies: [] };
   let saveTimer = null;
   let dirty = false;
+  // Saving is diff based: lastSaved remembers what the server holds, tmp ids ("t1") name rows
+  // the server has not seen yet (see the Saving section).
+  const KINDS = ["poojas", "expenseItems", "donationTypes", "orders", "expenses", "donations"];
+  const MASTER_KINDS = ["poojas", "expenseItems", "donationTypes"];
+  let lastSaved = null;
+  let serverClashes = {};
   const filters = {
     month: "", pooja: "", expense: "", year: "", yearPooja: "", yearExpense: "",
     day: "", dayPooja: "", dayExpense: "",
@@ -171,7 +177,6 @@
       backupSaved: "Backup saved: {file}",
       openConfirm: "Replace current data with this Excel?",
       loadedExcel: "Loaded Excel.",
-      loadedFromExcel: "Loaded changes from Excel.",
       quitMsg: "Temple Accounts has stopped. You can close this tab.",
       yearPh: "Year",
       oneTimeHint: "Not used for one-time poojas",
@@ -213,6 +218,25 @@
       otherCol: "Other file",
       notSavedExport: "Fix the highlighted problem first, then try again.",
       kbdPick: "Click a name field to type into it",
+      notSavedChip: "Not saved",
+      applyExisting: "Apply to existing entries",
+      applyTitle: "Apply to existing entries",
+      applyWhatPooja: "Copies the current name, frequency and price of this pooja onto the orders in the date range below.",
+      applyWhatItem: "Copies the current name and price of this expense item onto the expenses in the date range below.",
+      applyWhatType: "Copies the current name of this donation type onto the donations in the date range below.",
+      applyFrom: "From",
+      applyTo: "To",
+      applyOverwrite: "Also overwrite amounts edited by hand",
+      applyBtn: "Apply",
+      applyChecking: "Checking…",
+      applyBadRange: "The end date cannot be before the start date.",
+      applying: "Applying… please wait",
+      applySaveFirst: "Save the pooja, item or type first, then try again.",
+      applyDone: "Applied to {n} {entries}.",
+      applyDoneKept: " {k} kept because their amount was edited by hand.",
+      upgradeTitle: "Upgrading your data",
+      upgradeBody: "Temple Accounts is moving your books to a faster, safer store. Your files are not changed. Please keep this window open.",
+      upgradeFatal: "The upgrade could not finish. Your original files are untouched.",
     },
     ml: {
       alreadyOpen: "മറ്റൊരിടത്ത് തുറന്നിരിക്കുന്നു",
@@ -309,7 +333,6 @@
       backupSaved: "പകർപ്പ് സൂക്ഷിച്ചു: {file}",
       openConfirm: "ഈ എക്‌സൽ കൊണ്ട് ഇപ്പോഴത്തെ കണക്ക് മാറ്റട്ടെ?",
       loadedExcel: "എക്‌സൽ തുറന്നു.",
-      loadedFromExcel: "എക്‌സലിലെ മാറ്റങ്ങൾ എടുത്തു.",
       quitMsg: "അക്കൗണ്ട് നിർത്തി. ഈ ടാബ് അടയ്ക്കാം.",
       yearPh: "വർഷം",
       oneTimeHint: "ഒറ്റത്തവണ പൂജയ്ക്ക് ബാധകമല്ല",
@@ -339,16 +362,60 @@
   function donationLabel() {
     return lang() === "ml" ? I18N.ml.donationLabel : I18N.en.donationLabel;
   }
-  // One income row per donation type (alphabetical), plus one for donations without a type.
-  function donationPivotRows(pred) {
-    const types = state.donationTypes || [];
-    const list = (state.donations || []).filter(pred);
-    const rows = types.map((tp) => {
-      const m = list.filter((d) => d.typeId === tp.id);
-      return [donationLabel() + " · " + displayName(tp), m.length, m.reduce((a, d) => a + Number(d.amount || 0), 0)];
+  // Rows keep a snapshot of the pooja / item / donation type they were entered against. The
+  // snapshot name is what is shown; the master (found by id) is only the fallback.
+  function snapLabel(en, ml, master) {
+    if (S(en)) return displayName({ name: en, nameMl: ml });
+    return displayName(master);
+  }
+  function poojaLabel(o) {
+    return snapLabel(o.poojaName, o.poojaNameMl, poojaById(o.poojaId));
+  }
+  function itemLabel(e) {
+    return snapLabel(e.itemName, e.itemNameMl, itemById(e.itemId));
+  }
+  function typeLabel(d) {
+    return snapLabel(d.typeName, d.typeNameMl, donationTypeById(d.typeId));
+  }
+  // Pivot rows grouped by the snapshot ENGLISH name (a renamed master shows as two rows; a
+  // Malayalam-only change does not split). Every master gets a row, even with no entries.
+  // spec: { idKey, nameKey, mlKey, masterOf, filterId, prefix }
+  function pivotRows(masters, rows, spec) {
+    const groups = new Map();
+    const take = (key, label) => {
+      let g = groups.get(key);
+      if (!g) {
+        g = { key, label, cnt: 0, amt: 0 };
+        groups.set(key, g);
+      }
+      return g;
+    };
+    masters.forEach((m) => {
+      if (spec.filterId && m.id !== spec.filterId) return;
+      take(S(m.name).toLowerCase(), displayName(m));
     });
-    const loose = list.filter((d) => !types.some((tp) => tp.id === d.typeId));
-    if (loose.length || !types.length) {
+    rows.forEach((r) => {
+      if (spec.filterId && r[spec.idKey] !== spec.filterId) return;
+      const m = spec.masterOf(r[spec.idKey]);
+      const en = S(r[spec.nameKey]) || (m ? S(m.name) : "");
+      const g = take(en.toLowerCase(), displayName({ name: en, nameMl: S(r[spec.mlKey]) || (m ? m.nameMl : "") }));
+      g.cnt += 1;
+      g.amt += Number(r.amount || 0);
+    });
+    return [...groups.values()]
+      .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+      .map((g) => [(spec.prefix || "") + g.label, g.cnt, g.amt]);
+  }
+  // One income row per donation type name (alphabetical), plus one for donations without a type.
+  function donationPivotRows(pred) {
+    const list = liveDonations().filter(pred);
+    const typed = list.filter((d) => S(d.typeName) || donationTypeById(d.typeId));
+    const rows = pivotRows(state.donationTypes || [], typed, {
+      idKey: "typeId", nameKey: "typeName", mlKey: "typeNameMl", masterOf: donationTypeById,
+      prefix: donationLabel() + " · ",
+    });
+    const loose = list.filter((d) => !(S(d.typeName) || donationTypeById(d.typeId)));
+    if (loose.length || !(state.donationTypes || []).length) {
       rows.push([donationLabel(), loose.length, loose.reduce((a, d) => a + Number(d.amount || 0), 0)]);
     }
     return rows;
@@ -683,8 +750,19 @@
     return raw && typeof raw === "object" ? raw : {};
   }
   // Everything that brings money in: pooja orders and donations.
+  // Drafts (rows the server does not count yet) never enter any total, pivot or balance.
+  const isLive = (r) => !r.draft;
+  function liveOrders() {
+    return (state.orders || []).filter(isLive);
+  }
+  function liveDonations() {
+    return (state.donations || []).filter(isLive);
+  }
+  function liveExpenses() {
+    return (state.expenses || []).filter(isLive);
+  }
   function incomeRows() {
-    return [...(state.orders || []), ...(state.donations || [])];
+    return [...liveOrders(), ...liveDonations()];
   }
   function applyFlow(cash, bank, dFrom, dTo) {
     if (!dFrom || !dTo || dFrom >= dTo) return { cash, bank };
@@ -695,7 +773,7 @@
       if (isBankMode(o.paymentMode)) bank += amt;
       else cash += amt;
     });
-    (state.expenses || []).forEach((e) => {
+    liveExpenses().forEach((e) => {
       const d = (e.date || "").slice(0, 10);
       if (d.length < 10 || d < dFrom || d >= dTo) return;
       const amt = Number(e.amount || 0);
@@ -945,9 +1023,13 @@
     input.setAttribute("role", "combobox");
     let currentId = value || "";
     wrap.dataset.id = currentId;
+    // A row shows the name it was entered with (its snapshot), even if the master was renamed.
+    const startId = currentId;
+    const startLabel = extra.label || "";
 
     function labelOf(id) {
       if (!id && allowEmpty) return emptyLabel;
+      if (id && id === startId && startLabel) return startLabel;
       const hit = options.find((o) => o.id === id);
       return hit ? hit.name : "";
     }
@@ -1100,8 +1182,15 @@
     hideCombo();
   });
 
-  function uid() {
-    return Math.random().toString(16).slice(2) + Date.now().toString(16).slice(-4);
+  // Rows the server has not seen yet carry a temporary id ("t1", "t2", ...); the insert reply
+  // maps it to the real one.
+  let tmpCounter = 0;
+  function tmpId() {
+    tmpCounter += 1;
+    return "t" + tmpCounter;
+  }
+  function isTmp(id) {
+    return /^t\d+$/.test(String(id));
   }
 
   function showBanner(msg, bad) {
@@ -1120,13 +1209,29 @@
     const ct = res.headers.get("content-type") || "";
     if (ct.includes("json")) {
       const data = await res.json();
+      if (res.status === 503 && data && data.upgrading) {
+        showUpgrade();
+        const e = new Error("Upgrading your data");
+        e.upgrading = true;
+        e.status = 503;
+        throw e;
+      }
       if (res.status === 403 && path !== "/api/bootstrap") {
         showActivateScreen();
       }
-      if (!res.ok) throw new Error(data.error || res.statusText);
+      if (!res.ok) {
+        const e = new Error(data.error || res.statusText);
+        e.status = res.status;
+        e.opIndex = data.op;
+        throw e;
+      }
       return data;
     }
-    if (!res.ok) throw new Error(res.statusText);
+    if (!res.ok) {
+      const e = new Error(res.statusText);
+      e.status = res.status;
+      throw e;
+    }
     return res;
   }
 
@@ -1165,6 +1270,8 @@
         }
       }
       state = incoming;
+      serverClashes = data.clashes || {};
+      rebaseline(); // before ensureMlNames, so a conversion done there is saved with the next edit
     }
     if (data.meta) meta = data.meta;
     if (state && state.settings) {
@@ -1173,7 +1280,6 @@
       if (keepLang) next = keepLang === "ml" ? "ml" : "en";
       state.settings.language = next;
     }
-    if (meta.excelError) showBanner(meta.excelError, true);
     showVersion((data && data.version) || (meta && meta.version) || "");
     if (state) {
       ensureMlNames();
@@ -1184,7 +1290,7 @@
   function setSaveChip(mode) {
     const el = $("save-status");
     if (!el) return;
-    el.classList.remove("saving", "pop");
+    el.classList.remove("saving", "pop", "err");
     if (mode === "saving") {
       el.textContent = t("saving");
       el.classList.add("saving");
@@ -1196,31 +1302,73 @@
       el.classList.add("pop");
       return;
     }
+    if (mode === "error") {
+      el.textContent = t("notSavedChip");
+      el.classList.add("err");
+      return;
+    }
     el.textContent = "";
   }
 
-  // Saving: edits bump editSeq; one save runs at a time (a second one waits), so replies can
-  // never arrive out of order. A reply only touches what the server decided (receipt numbers,
-  // sorted pooja / item lists, next receipt) and is ignored for rows edited after it was sent.
+  // --- Saving ------------------------------------------------------------------------------
+  // The page keeps the whole state, but only DIFFERENCES travel: lastSaved holds, per kind, what
+  // the server has for every row (id -> copy) plus the settings. A save compares the state with
+  // it and posts ONE /api/ops batch (inserts, updates with the changed fields, deletes,
+  // settings). One request runs at a time; replies can therefore never arrive out of order. A
+  // reply only touches what the server decided (receipt numbers, draft flag, snapshots, sorted
+  // masters, clashes) and never a field the user changed after the request was sent. When a
+  // request fails nothing is marked saved, so the next save sends the same operations again.
+  const SERVER_FIELDS = { id: 1, receiptNo: 1, draft: 1, pos: 1 };
+  const REF_FIELDS = { poojaId: 1, itemId: 1, typeId: 1 };
+  const REF_MASTER = { poojaId: "poojas", itemId: "expenseItems", typeId: "donationTypes" };
+
+  const snapVal = (v) => (v && typeof v === "object" ? JSON.parse(JSON.stringify(v)) : v);
+  const sameVal = (a, b) => (a && typeof a === "object") || (b && typeof b === "object") ? JSON.stringify(a) === JSON.stringify(b) : a === b;
+  function snapOf(obj) {
+    const out = {};
+    Object.keys(obj).forEach((k) => {
+      out[k] = snapVal(obj[k]);
+    });
+    return out;
+  }
+
+  function rebaseline() {
+    lastSaved = { settings: {} };
+    KINDS.forEach((k) => {
+      lastSaved[k] = new Map();
+    });
+    if (!state) return;
+    KINDS.forEach((k) => {
+      (state[k] || []).forEach((r) => {
+        if (r && r.id != null && !isTmp(r.id)) lastSaved[k].set(String(r.id), snapOf(r));
+      });
+    });
+    lastSaved.settings = snapOf(state.settings || {});
+  }
+
   let editSeq = 0;
   let saveRunning = null;
   let saveQueued = null;
+  let retryTimer = null;
+  let retryCount = 0;
 
   function scheduleSave() {
     dirty = true;
     editSeq += 1;
-    const err = orderSaveError();
     paintOrderRows();
-    if (err) {
-      clearTimeout(saveTimer);
-      showBanner(err, true);
-      setSaveChip("");
-      return;
-    }
-    if (!meta.excelError) showBanner("");
+    const err = orderSaveError();
+    showBanner(err, !!err); // a booking clash is stored and shown, it no longer stops saving
     setSaveChip("saving");
     clearTimeout(saveTimer);
+    clearTimeout(retryTimer);
+    retryCount = 0;
     saveTimer = setTimeout(saveNow, 400);
+  }
+
+  // An Add-row click: the new row reaches the server at once.
+  function scheduleSaveNow() {
+    scheduleSave();
+    return saveNow();
   }
 
   function saveNow() {
@@ -1240,60 +1388,234 @@
     return saveQueued;
   }
 
-  function applySaved(data, seq) {
-    if (data.meta) meta = data.meta;
-    const unchanged = seq === editSeq;
-    if (data.receipts) {
-      const ids = data.receipts;
-      incomeRows().forEach((o) => {
-        if (!o.receiptNo && ids[o.id]) o.receiptNo = ids[o.id];
+  // Work out the batch from the difference between the state and lastSaved. Operations that need
+  // an id the server has not handed out yet (a row that follows a new row, a row that points at
+  // a new pooja) are left for the next round; `more` says there is such a next round.
+  function buildBatch() {
+    const ops = [];
+    const info = []; // parallel to ops: what to do with each reply
+    let more = false;
+    const present = {};
+    KINDS.forEach((k) => {
+      present[k] = new Set((state[k] || []).map((r) => String(r.id)));
+    });
+    const insertOp = (kind, list, at, row) => {
+      const prev = at > 0 ? list[at - 1] : null;
+      if (prev && isTmp(prev.id)) {
+        more = true;
+        return;
+      }
+      const payload = {};
+      Object.keys(row).forEach((k) => {
+        if (SERVER_FIELDS[k]) return;
+        let v = row[k];
+        if (REF_FIELDS[k] && isTmp(v)) {
+          v = "";
+          more = true;
+        }
+        payload[k] = snapVal(v);
+      });
+      ops.push({
+        op: "insert", kind, tmp: row.id,
+        after: MASTER_KINDS.includes(kind) || !prev ? null : String(prev.id),
+        row: payload,
+      });
+      info.push({ type: "insert", kind, row, sent: payload });
+    };
+    const updateOp = (kind, row) => {
+      const saved = lastSaved[kind].get(String(row.id));
+      const fields = {};
+      Object.keys(row).forEach((k) => {
+        if (SERVER_FIELDS[k]) return;
+        if (sameVal(row[k], saved[k])) return;
+        if (REF_FIELDS[k] && isTmp(row[k])) {
+          more = true;
+          return;
+        }
+        fields[k] = snapVal(row[k]);
+      });
+      if (!Object.keys(fields).length) return;
+      ops.push({ op: "update", kind, id: String(row.id), fields });
+      info.push({ type: "update", kind, row, sent: fields });
+    };
+    const deleteOps = (kind) => {
+      lastSaved[kind].forEach((_, id) => {
+        if (present[kind].has(id)) return;
+        ops.push({ op: "delete", kind, id });
+        info.push({ type: "delete", kind, id });
+      });
+    };
+    // masters first (a row may point at a master added in the same round), row deletes before
+    // master deletes
+    MASTER_KINDS.forEach((kind) => {
+      const list = state[kind] || [];
+      list.forEach((row, at) => {
+        if (isTmp(row.id)) insertOp(kind, list, at, row);
+        else if (lastSaved[kind].has(String(row.id))) updateOp(kind, row);
+      });
+    });
+    ["orders", "expenses", "donations"].forEach((kind) => {
+      const list = state[kind] || [];
+      list.forEach((row, at) => {
+        if (isTmp(row.id)) insertOp(kind, list, at, row);
+        else if (lastSaved[kind].has(String(row.id))) updateOp(kind, row);
+      });
+      deleteOps(kind);
+    });
+    MASTER_KINDS.forEach(deleteOps);
+    const sfields = {};
+    Object.keys(state.settings || {}).forEach((k) => {
+      if (k === "nextReceipt") return;
+      if (!sameVal(state.settings[k], lastSaved.settings[k])) sfields[k] = snapVal(state.settings[k]);
+    });
+    if (Object.keys(sfields).length) {
+      ops.push({ op: "settings", fields: sfields });
+      info.push({ type: "settings", sent: sfields });
+    }
+    return { ops, info, more };
+  }
+
+  function rowOf(kind, id) {
+    return (state[kind] || []).find((r) => String(r.id) === String(id));
+  }
+
+  // Merge a server row into the state row and into lastSaved. `sent` = the fields of the request
+  // for this row: a state value that no longer equals what was sent was edited since, keep it.
+  function mergeServerRow(kind, id, serverRow, sent) {
+    const row = rowOf(kind, id);
+    let saved = lastSaved[kind].get(String(id));
+    if (!saved) {
+      saved = {};
+      lastSaved[kind].set(String(id), saved);
+    }
+    Object.keys(serverRow).forEach((k) => {
+      if (k === "id") return;
+      const sv = serverRow[k];
+      if (row && (!sent || !(k in sent) || sameVal(row[k], sent[k]))) row[k] = snapVal(sv);
+      saved[k] = snapVal(sv);
+    });
+  }
+
+  // The insert reply gave `tmp` a real id: rename it in the state, the DOM and every reference.
+  function rekey(kind, tmp, real) {
+    const row = rowOf(kind, tmp);
+    if (row) row.id = real;
+    document.querySelectorAll("tr[data-id]").forEach((tr) => {
+      if (tr.dataset.id === tmp) tr.dataset.id = real;
+    });
+    const refKey = { poojas: "poojaId", expenseItems: "itemId", donationTypes: "typeId" }[kind];
+    if (refKey) {
+      const holders = { poojaId: "orders", itemId: "expenses", typeId: "donations" }[refKey];
+      (state[holders] || []).forEach((r) => {
+        if (r[refKey] === tmp) r[refKey] = real;
+      });
+      Object.keys(filters).forEach((k) => {
+        if (filters[k] === tmp) filters[k] = real;
       });
     }
+  }
+
+  async function sendBatch(batch) {
+    const data = await api("/api/ops", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ops: batch.ops }),
+    });
+    const ids = data.ids || {};
+    const sentByRow = {};
+    const sentKey = (kind, id) => kind + "|" + id;
+    batch.info.forEach((it) => {
+      if (it.type === "insert") {
+        const real = ids[it.row.id];
+        if (real == null) throw new Error("The server did not accept a new row.");
+        const tmp = it.row.id;
+        rekey(it.kind, tmp, String(real));
+        lastSaved[it.kind].set(String(real), snapOf(it.sent));
+        sentByRow[sentKey(it.kind, String(real))] = it.sent;
+      } else if (it.type === "update") {
+        const saved = lastSaved[it.kind].get(String(it.row.id));
+        Object.keys(it.sent).forEach((k) => {
+          saved[k] = snapVal(it.sent[k]);
+        });
+        sentByRow[sentKey(it.kind, String(it.row.id))] = it.sent;
+      } else if (it.type === "delete") {
+        lastSaved[it.kind].delete(String(it.id));
+      } else if (it.type === "settings") {
+        Object.keys(it.sent).forEach((k) => {
+          lastSaved.settings[k] = snapVal(it.sent[k]);
+        });
+      }
+    });
+    if (data.meta) meta = Object.assign({}, meta, data.meta);
+    const rows = data.rows || {};
+    Object.keys(rows).forEach((kind) => {
+      if (!lastSaved[kind]) return;
+      Object.keys(rows[kind] || {}).forEach((id) => {
+        mergeServerRow(kind, id, rows[kind][id], sentByRow[sentKey(kind, id)]);
+      });
+    });
+    const masters = data.masters || {};
+    MASTER_KINDS.forEach((kind) => {
+      (masters[kind] || []).forEach((m) => {
+        if (m && m.id != null && rowOf(kind, m.id)) mergeServerRow(kind, m.id, m, sentByRow[sentKey(kind, String(m.id))]);
+      });
+    });
     if (data.settings) {
-      state.settings.nextReceipt = data.settings.nextReceipt;
+      const sent = batch.info.filter((x) => x.type === "settings").map((x) => x.sent)[0];
+      Object.keys(data.settings).forEach((k) => {
+        const sv = data.settings[k];
+        if (!sent || !(k in sent) || sameVal(state.settings[k], sent[k])) state.settings[k] = snapVal(sv);
+        lastSaved.settings[k] = snapVal(sv);
+      });
     }
-    if (unchanged) {
-      if (data.poojas) state.poojas = mergeById(state.poojas, data.poojas);
-      if (data.expenseItems) state.expenseItems = mergeById(state.expenseItems, data.expenseItems);
-      if (data.donationTypes) state.donationTypes = mergeById(state.donationTypes || [], data.donationTypes);
-      ensureMlNames();
-    }
-    if (meta.excelError) showBanner(meta.excelError, true);
+    serverClashes = data.clashes || {};
+    return data;
   }
 
   async function runSave() {
     if (!state || blocked) return false;
-    const err = orderSaveError();
-    paintOrderRows();
-    if (err) {
-      showBanner(err, true);
-      setSaveChip("");
-      return false;
-    }
     const seq = editSeq;
     try {
-      const data = await api("/api/state", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ state }),
-      });
-      applySaved(data, seq);
-      if (seq === editSeq) dirty = false;
-      if (!meta.excelError) showBanner("");
-      if (seq === editSeq) setSaveChip("saved");
-      paintOpening();
-      if ($("tab-pivots").classList.contains("on")) {
-        renderMonthPivot();
-        renderYearPivot();
-        renderDayPivot();
+      for (let round = 0; round < 50; round += 1) {
+        const batch = buildBatch();
+        if (batch.ops.length) {
+          const data = await sendBatch(batch);
+          if (data && data.masters) {
+            sortMasters();
+            ensureMlNames();
+          }
+        }
+        if (!batch.more) break;
+        if (!batch.ops.length) break; // nothing could move on: avoid spinning
       }
-      return true;
-    } catch (err2) {
-      showBanner(err2.message, true);
-      setSaveChip("");
+    } catch (err) {
+      if (err.upgrading) return false;
+      showBanner(err.message, true);
+      setSaveChip("error");
       paintOrderRows();
+      // a lost connection or a server hiccup is retried; a refused edit waits for the next edit
+      if (!err.status || err.status >= 500) {
+        if (retryCount < 5) {
+          retryCount += 1;
+          clearTimeout(retryTimer);
+          retryTimer = setTimeout(saveNow, 3000);
+        }
+      }
       return false;
     }
+    retryCount = 0;
+    if (seq === editSeq) dirty = false;
+    const clash = orderSaveError();
+    showBanner(clash, !!clash);
+    if (seq === editSeq) setSaveChip("saved");
+    paintOrderRows();
+    paintOpening();
+    if ($("tab-pivots").classList.contains("on")) {
+      renderMonthPivot();
+      renderYearPivot();
+      renderDayPivot();
+    }
+    return true;
   }
 
   function poojaById(id) {
@@ -1378,11 +1700,7 @@
         const row = livePooja(p.id);
         if (!row) return;
         row.price = Number(price.value || 0);
-        (state.orders || []).forEach((o) => {
-          if (o.poojaId === row.id) o.amount = row.price;
-        });
         scheduleSave();
-        later(() => renderOrders());
       });
       const variable = document.createElement("input");
       variable.type = "checkbox";
@@ -1437,7 +1755,7 @@
         nodes.forEach((n) => c.appendChild(n));
         return c;
       };
-      tr.append(td(name), td(freq), td(price), td(variable), td(dup), td(del));
+      tr.append(td(name), td(freq), td(price), td(variable), td(dup), actionsCell(applyButton("poojas", p), del));
       body.appendChild(tr);
     });
   }
@@ -1503,7 +1821,7 @@
         c.appendChild(n);
         return c;
       };
-      tr.append(td(name), td(price), td(variable), td(del));
+      tr.append(td(name), td(price), td(variable), actionsCell(applyButton("expenseItems", it), del));
       body.appendChild(tr);
     });
   }
@@ -1550,7 +1868,7 @@
         c.appendChild(n);
         return c;
       };
-      tr.append(td(name), td(del));
+      tr.append(td(name), actionsCell(applyButton("donationTypes", it), del));
       body.appendChild(tr);
     });
   }
@@ -1560,6 +1878,11 @@
     const m = Number(ym.slice(5, 7));
     const d = new Date(y, m, 0).getDate();
     return `${ym.slice(0, 7)}-${String(d).padStart(2, "0")}`;
+  }
+
+  // How an order is booked: the frequency it was entered with, else the pooja's.
+  function orderFreq(o) {
+    return S(o.frequency) || ((poojaById(o.poojaId) || {}).frequency) || "day";
   }
 
   function periodBounds(order, pooja) {
@@ -1614,9 +1937,20 @@
     return out;
   }
 
+  // order id -> partner order id, from this page's own check plus what the server reported.
+  function allClashes() {
+    const out = clashMap();
+    const ids = new Set((state.orders || []).map((o) => String(o.id)));
+    Object.keys(serverClashes || {}).forEach((id) => {
+      if (ids.has(String(id)) && !out[id]) out[id] = serverClashes[id];
+    });
+    return out;
+  }
+
+  // Booking clashes are stored, not refused; they show red and block Export / Combine.
   function orderSaveError() {
     if (!state) return "";
-    const map = clashMap();
+    const map = allClashes();
     for (const o of state.orders || []) {
       const other = map[o.id];
       if (other) return `${t("periodClash")} (${formatIso(S(o.date).slice(0, 10))})`;
@@ -1625,7 +1959,8 @@
   }
 
   function paintOrderRows() {
-    const bad = clashMap();
+    if (!state) return;
+    const bad = allClashes();
     document.querySelectorAll("#order-body tr").forEach((tr) => {
       tr.classList.toggle("row-bad", !!bad[tr.dataset.id]);
     });
@@ -1651,10 +1986,10 @@
     return c;
   }
 
-  function periodCell(order, pooja) {
+  function periodCell(order) {
     const wrap = document.createElement("div");
     wrap.className = "period";
-    const freq = (pooja && pooja.frequency) || "day";
+    const freq = orderFreq(order);
     if (freq === "month") {
       const i = document.createElement("input");
       i.type = "month";
@@ -1989,6 +2324,20 @@
     return input;
   }
 
+  // Duplicate below: an insert that follows the original (the server keeps sheet order).
+  function duplicateRow(kind, id) {
+    const list = state[kind] || [];
+    const at = list.findIndex((x) => x.id === id);
+    if (at < 0) return;
+    const copy = Object.assign({}, list[at], { id: tmpId(), receiptNo: 0 });
+    delete copy.draft;
+    delete copy.pos;
+    list.splice(at + 1, 0, copy);
+    scheduleSaveNow();
+    KIND[kind].render();
+    focusNewRow(KIND[kind].id + "-body", copy.id);
+  }
+
   function renderOrders() {
     hideCombo();
     const body = $("order-body");
@@ -2023,35 +2372,48 @@
     const poojaCombo = combo(opts, o.poojaId, (id) => {
       const row = liveOrder(o.id);
       if (!row) return;
-      const prev = poojaById(row.poojaId);
-      row.poojaId = id;
+      const prevFreq = orderFreq(row);
+      // picking a pooja COPIES it onto the row: name, Malayalam name, frequency and price
       const p = poojaById(id);
+      row.poojaId = id;
+      row.poojaName = p ? S(p.name) : "";
+      row.poojaNameMl = p ? S(p.nameMl) : "";
+      row.frequency = p ? S(p.frequency) : "";
       row.amount = p ? Number(p.price || 0) : 0;
+      row.amountOverridden = false;
       if (!row.periodStart) {
         row.periodStart = row.date;
         row.periodEnd = row.date;
       }
       scheduleSave();
-      const prevFreq = (prev && prev.frequency) || "day";
-      const nextFreq = (p && p.frequency) || "day";
+      const nextFreq = orderFreq(row);
       later(() => {
         const cur = liveOrder(o.id) || row;
         if (prevFreq !== nextFreq) renderOrders();
         else {
           amount.value = cur.amount || "";
-          amount.readOnly = true;
+          amount.readOnly = !(p && p.variable);
           updateScopeUI("orders", scopedRows("orders"));
         }
       });
-    });
+    }, { label: poojaLabel(o) });
     const amount = document.createElement("input");
     amount.type = "number";
     amount.min = "0";
     amount.step = "0.01";
-    if (pooja) o.amount = Number(pooja.price || 0);
     amount.value = o.amount || "";
-    amount.readOnly = true;
-    amount.title = displayName(pooja) || "";
+    // fixed at the price copied onto the row, except for a variable pooja (typed by hand)
+    amount.readOnly = !(pooja && pooja.variable);
+    amount.title = poojaLabel(o);
+    amount.addEventListener("change", () => {
+      const row = liveOrder(o.id);
+      if (!row) return;
+      const p = poojaById(row.poojaId);
+      row.amount = Number(amount.value || 0);
+      row.amountOverridden = !!(p && p.variable && Number(row.amount) !== Number(p.price || 0));
+      scheduleSave();
+      updateScopeUI("orders", scopedRows("orders"));
+    });
     const name = personInput(() => liveOrder(o.id), "name", "nameMl", personView(o.name, o.nameMl));
     const nak = combo(namesToOptions(meta.nakshathras || []), o.nakshathra, (id) => {
       const row = liveOrder(o.id);
@@ -2081,20 +2443,13 @@
       scheduleSave();
       renderOrders();
     });
-    const dup = dupButton(() => {
-      const list = state.orders || [];
-      const at = list.findIndex((x) => x.id === o.id);
-      if (at < 0) return;
-      list.splice(at + 1, 0, Object.assign({}, list[at], { id: uid(), receiptNo: 0 }));
-      scheduleSave();
-      renderOrders();
-    });
+    const dup = dupButton(() => duplicateRow("orders", o.id));
     const td = (n) => {
       const c = document.createElement("td");
       c.appendChild(n);
       return c;
     };
-    tr.append(td(date), td(poojaCombo), td(periodCell(o, pooja)), td(amount), td(name), td(nak), td(pay), td(ref), actionsCell(dup, del));
+    tr.append(td(date), td(poojaCombo), td(periodCell(o)), td(amount), td(name), td(nak), td(pay), td(ref), actionsCell(dup, del));
     return tr;
   }
 
@@ -2127,9 +2482,12 @@
     const typeCombo = combo((state.donationTypes || []).map(itemOption), d.typeId, (id) => {
       const row = liveDonation(d.id);
       if (!row) return;
+      const tp = donationTypeById(id);
       row.typeId = id;
+      row.typeName = tp ? S(tp.name) : "";
+      row.typeNameMl = tp ? S(tp.nameMl) : "";
       scheduleSave();
-    }, { allowEmpty: true, emptyLabel: "—" });
+    }, { allowEmpty: true, emptyLabel: "—", label: typeLabel(d) });
     const amount = document.createElement("input");
     amount.type = "number";
     amount.min = "0";
@@ -2181,14 +2539,7 @@
       scheduleSave();
       renderDonations();
     });
-    const dup = dupButton(() => {
-      const list = state.donations || [];
-      const at = list.findIndex((x) => x.id === d.id);
-      if (at < 0) return;
-      list.splice(at + 1, 0, Object.assign({}, list[at], { id: uid(), receiptNo: 0 }));
-      scheduleSave();
-      renderDonations();
-    });
+    const dup = dupButton(() => duplicateRow("donations", d.id));
     const td = (n) => {
       const c = document.createElement("td");
       c.appendChild(n);
@@ -2227,9 +2578,19 @@
     const comboEl = combo(opts, e.itemId, (id) => {
       const row = liveExpense(e.id);
       if (!row) return;
-      row.itemId = id;
+      // picking an item COPIES it onto the row: name, Malayalam name and price
       const item = itemById(id);
-      if (item && !item.variable) row.amount = item.price;
+      row.itemId = id;
+      row.itemName = item ? S(item.name) : "";
+      row.itemNameMl = item ? S(item.nameMl) : "";
+      const price = item ? Number(item.price || 0) : 0;
+      if (!item || !item.variable || price) {
+        row.amount = price;
+        row.amountOverridden = false;
+      } else {
+        // a variable item without a default price keeps what was typed
+        row.amountOverridden = Number(row.amount || 0) !== price;
+      }
       scheduleSave();
       later(() => {
         const cur = liveExpense(e.id) || row;
@@ -2237,7 +2598,7 @@
         amount.readOnly = !!(item && !item.variable);
         updateScopeUI("expenses", scopedRows("expenses"));
       });
-    });
+    }, { label: itemLabel(e) });
     const amount = document.createElement("input");
     amount.type = "number";
     amount.min = "0";
@@ -2247,7 +2608,9 @@
     amount.addEventListener("change", () => {
       const row = liveExpense(e.id);
       if (!row) return;
+      const item = itemById(row.itemId);
       row.amount = Number(amount.value || 0);
+      row.amountOverridden = !!(item && Number(row.amount) !== Number(item.price || 0));
       scheduleSave();
       updateScopeUI("expenses", scopedRows("expenses"));
     });
@@ -2281,14 +2644,7 @@
       c.appendChild(n);
       return c;
     };
-    const dup = dupButton(() => {
-      const list = state.expenses || [];
-      const at = list.findIndex((x) => x.id === e.id);
-      if (at < 0) return;
-      list.splice(at + 1, 0, Object.assign({}, list[at], { id: uid() }));
-      scheduleSave();
-      renderExpenses();
-    });
+    const dup = dupButton(() => duplicateRow("expenses", e.id));
     tr.append(td(date), td(comboEl), td(amount), td(person), td(remarks), td(pay), actionsCell(dup, del));
     return tr;
   }
@@ -2334,7 +2690,7 @@
 
   function viewDays() {
     const days = new Set();
-    [...incomeRows(), ...(state.expenses || [])].forEach((r) => {
+    [...incomeRows(), ...liveExpenses()].forEach((r) => {
       const d = (r.date || "").slice(0, 10);
       if (d.length === 10 && inPeriod(d)) days.add(d);
     });
@@ -2378,8 +2734,7 @@
   }
 
   function orderPeriodText(o) {
-    const p = poojaById(o.poojaId);
-    const freq = (p && p.frequency) || "day";
+    const freq = orderFreq(o);
     const start = (o.periodStart || o.date || "").slice(0, 10);
     const end = (o.periodEnd || start).slice(0, 10);
     if (freq === "month") return start.length >= 7 ? monthLabel(start.slice(0, 7)) : "";
@@ -2414,7 +2769,7 @@
     const dayOrders = incomeRows()
       .filter((o) => (o.date || "").slice(0, 10) === day)
       .sort((a, b) => Number(a.receiptNo || 0) - Number(b.receiptNo || 0));
-    const dayExpenses = (state.expenses || []).filter((e) => (e.date || "").slice(0, 10) === day);
+    const dayExpenses = liveExpenses().filter((e) => (e.date || "").slice(0, 10) === day);
     dayOrders.forEach((o) => {
       const amt = Number(o.amount || 0);
       if (isBankMode(o.paymentMode)) bankIn += amt;
@@ -2441,7 +2796,7 @@
     $("day-orders").innerHTML = shownOrders.length
       ? shownOrders.map((o) => `<tr>
           <td>${o.receiptNo ? esc(o.receiptNo) : "—"}</td>
-          <td>${isDonation(o) ? esc(donationLabel() + (donationTypeById(o.typeId) ? " · " + displayName(donationTypeById(o.typeId)) : "")) : esc(displayName(poojaById(o.poojaId)))}</td>
+          <td>${isDonation(o) ? esc(donationLabel() + (typeLabel(o) ? " · " + typeLabel(o) : "")) : esc(poojaLabel(o))}</td>
           <td>${isDonation(o) ? "" : esc(orderPeriodText(o))}</td>
           <td>${esc(personView(o.name, o.nameMl))}</td>
           <td>${esc(vocab(o.nakshathra || ""))}</td>
@@ -2451,7 +2806,7 @@
       : `<tr><td colspan="7" class="muted">${t("noRows")}</td></tr>`;
     $("day-expenses").innerHTML = shownExpenses.length
       ? shownExpenses.map((e) => `<tr>
-          <td>${esc(displayName(itemById(e.itemId)))}</td>
+          <td>${esc(itemLabel(e))}</td>
           <td>${esc(personView(e.person, e.personMl))}</td>
           <td>${esc(e.remarks || "")}</td>
           <td>${esc(vocab(e.paymentMode || "Cash"))}</td>
@@ -2469,7 +2824,7 @@
     const dt = periodTo();
     let first = df ? df.slice(0, 7) : "";
     let last = first;
-    [...incomeRows(), ...(state.expenses || [])].forEach((r) => {
+    [...incomeRows(), ...liveExpenses()].forEach((r) => {
       const d = (r.date || "").slice(0, 10);
       if (d.length < 10 || !inPeriod(d)) return;
       if (!first || d.slice(0, 7) < first) first = d.slice(0, 7);
@@ -2508,7 +2863,7 @@
       if (isBankMode(o.paymentMode)) bankIn += amt;
       else cashIn += amt;
     });
-    (state.expenses || []).forEach((e) => {
+    liveExpenses().forEach((e) => {
       const d = (e.date || "").slice(0, 10);
       if (d.slice(0, 7) !== ym || !inPeriod(d)) return;
       const amt = Number(e.amount || 0);
@@ -2552,7 +2907,7 @@
       if (isBankMode(o.paymentMode)) bankIn += amt;
       else cashIn += amt;
     });
-    (state.expenses || []).forEach((e) => {
+    liveExpenses().forEach((e) => {
       if (!inPeriod(e.date)) return;
       const amt = Number(e.amount || 0);
       expense += amt;
@@ -2621,42 +2976,21 @@
       return;
     }
     const box = localMonthBox(ym);
-    const incRows = [];
-    let incTotal = 0;
-    (state.poojas || []).forEach((p) => {
-      if (pid && p.id !== pid) return;
-      let amt = 0;
-      let cnt = 0;
-      (state.orders || []).forEach((o) => {
-        if (o.poojaId === p.id && (o.date || "").slice(0, 7) === ym && inPeriod(o.date)) {
-          amt += Number(o.amount || 0);
-          cnt += 1;
-        }
-      });
-      incRows.push([displayName(p), cnt, amt]);
-      incTotal += amt;
+    const inMonth = (r) => (r.date || "").slice(0, 7) === ym && inPeriod(r.date);
+    const incRows = pivotRows(state.poojas || [], liveOrders().filter(inMonth), {
+      idKey: "poojaId", nameKey: "poojaName", mlKey: "poojaNameMl", masterOf: poojaById, filterId: pid,
     });
+    let incTotal = incRows.reduce((a, r) => a + r[2], 0);
     if (!pid) {
-      donationPivotRows((d) => (d.date || "").slice(0, 7) === ym && inPeriod(d.date)).forEach((r) => {
+      donationPivotRows(inMonth).forEach((r) => {
         incRows.push(r);
         incTotal += r[2];
       });
     }
-    const expRows = [];
-    let expTotal = 0;
-    (state.expenseItems || []).forEach((it) => {
-      if (eid && it.id !== eid) return;
-      let amt = 0;
-      let cnt = 0;
-      (state.expenses || []).forEach((e) => {
-        if (e.itemId === it.id && (e.date || "").slice(0, 7) === ym && inPeriod(e.date)) {
-          amt += Number(e.amount || 0);
-          cnt += 1;
-        }
-      });
-      expRows.push([displayName(it), cnt, amt]);
-      expTotal += amt;
+    const expRows = pivotRows(state.expenseItems || [], liveExpenses().filter(inMonth), {
+      idKey: "itemId", nameKey: "itemName", mlKey: "itemNameMl", masterOf: itemById, filterId: eid,
     });
+    const expTotal = expRows.reduce((a, r) => a + r[2], 0);
     setOpening($("month-boxes"), box);
     setClosing($("month-closing"), box, incTotal, expTotal);
     fillTable($("month-income"), incRows);
@@ -2668,42 +3002,21 @@
     const pid = filters.yearPooja;
     const eid = filters.yearExpense;
     const box = localPeriodBox();
-    const incRows = [];
-    let incTotal = 0;
-    (state.poojas || []).forEach((p) => {
-      if (pid && p.id !== pid) return;
-      let amt = 0;
-      let cnt = 0;
-      (state.orders || []).forEach((o) => {
-        if (o.poojaId === p.id && inPeriod(o.date)) {
-          amt += Number(o.amount || 0);
-          cnt += 1;
-        }
-      });
-      incRows.push([displayName(p), cnt, amt]);
-      incTotal += amt;
+    const inYear = (r) => inPeriod(r.date);
+    const incRows = pivotRows(state.poojas || [], liveOrders().filter(inYear), {
+      idKey: "poojaId", nameKey: "poojaName", mlKey: "poojaNameMl", masterOf: poojaById, filterId: pid,
     });
+    let incTotal = incRows.reduce((a, r) => a + r[2], 0);
     if (!pid) {
-      donationPivotRows((d) => inPeriod(d.date)).forEach((r) => {
+      donationPivotRows(inYear).forEach((r) => {
         incRows.push(r);
         incTotal += r[2];
       });
     }
-    const expRows = [];
-    let expTotal = 0;
-    (state.expenseItems || []).forEach((it) => {
-      if (eid && it.id !== eid) return;
-      let amt = 0;
-      let cnt = 0;
-      (state.expenses || []).forEach((e) => {
-        if (e.itemId === it.id && inPeriod(e.date)) {
-          amt += Number(e.amount || 0);
-          cnt += 1;
-        }
-      });
-      expRows.push([displayName(it), cnt, amt]);
-      expTotal += amt;
+    const expRows = pivotRows(state.expenseItems || [], liveExpenses().filter(inYear), {
+      idKey: "itemId", nameKey: "itemName", mlKey: "itemNameMl", masterOf: itemById, filterId: eid,
     });
+    const expTotal = expRows.reduce((a, r) => a + r[2], 0);
     setOpening($("year-boxes"), box);
     setClosing($("year-closing"), box, incTotal, expTotal);
     fillTable($("year-income"), incRows);
@@ -2744,6 +3057,9 @@
       btn.classList.add("on");
       document.getElementById("tab-" + btn.dataset.tab).classList.add("on");
       if (btn.dataset.tab === "pivots") renderPivots();
+      // masters may have been added or renamed meanwhile: refresh the pick lists of the entry tabs
+      const entry = { orders: "orders", donations: "donations", expenses: "expenses" }[btn.dataset.tab];
+      if (entry && state) KIND[entry].render();
     });
   });
 
@@ -2757,9 +3073,11 @@
     return first;
   }
 
+  // Every Add click inserts on the server at once (scheduleSaveNow); the row keeps a "t<n>" id
+  // until the reply names it.
   $("add-pooja").addEventListener("click", () => {
     const en = "New pooja";
-    const id = uid();
+    const id = tmpId();
     state.poojas.push({
       id,
       name: en,
@@ -2769,7 +3087,7 @@
       variable: true,
       duplicatesAllowed: true,
     });
-    scheduleSave();
+    scheduleSaveNow();
     sortMasters();
     renderPoojas();
     const nameInput = focusNewRow("pooja-body", id);
@@ -2779,11 +3097,10 @@
     }
   });
   $("add-dtype").addEventListener("click", () => {
-    const en = t("newDonationType");
-    const id = uid();
+    const id = tmpId();
     if (!state.donationTypes) state.donationTypes = [];
     state.donationTypes.push({ id, name: "New donation type", nameMl: autoMl("New donation type") });
-    scheduleSave();
+    scheduleSaveNow();
     sortMasters();
     renderDonationTypes();
     const nameInput = focusNewRow("dtype-body", id);
@@ -2794,9 +3111,9 @@
   });
   $("add-item").addEventListener("click", () => {
     const en = "New expense";
-    const id = uid();
+    const id = tmpId();
     state.expenseItems.push({ id, name: en, nameMl: autoMl(en), price: 0, variable: true });
-    scheduleSave();
+    scheduleSaveNow();
     sortMasters();
     renderItems();
     const nameInput = focusNewRow("item-body", id);
@@ -2808,15 +3125,19 @@
   $("add-order").addEventListener("click", () => {
     if (scope.orders !== "daily") return;
     const day = workDay();
-    const first = (state.poojas || [])[0];
-    const id = uid();
+    const id = tmpId();
+    // a blank draft: the pooja is picked on the row (that completes it and numbers its receipt)
     state.orders.push({
       id,
       date: day,
-      poojaId: (first && first.id) || "",
+      poojaId: "",
+      poojaName: "",
+      poojaNameMl: "",
+      frequency: "",
+      amountOverridden: false,
       periodStart: day,
       periodEnd: day,
-      amount: first ? Number(first.price || 0) : 0,
+      amount: 0,
       name: "",
       nameMl: "",
       nakshathra: "",
@@ -2824,19 +3145,22 @@
       refNumber: "",
       receiptNo: 0,
     });
-    scheduleSave();
+    scheduleSaveNow();
     renderOrders();
     focusNewRow("order-body", id);
   });
   $("add-donation").addEventListener("click", () => {
     if (scope.donations !== "daily") return;
     const day = workDay();
-    const id = uid();
+    const id = tmpId();
+    const tp = (state.donationTypes || [])[0];
     if (!state.donations) state.donations = [];
     state.donations.push({
       id,
       date: day,
-      typeId: ((state.donationTypes || [])[0] || {}).id || "",
+      typeId: (tp && tp.id) || "",
+      typeName: tp ? S(tp.name) : "",
+      typeNameMl: tp ? S(tp.nameMl) : "",
       amount: 0,
       name: "",
       nameMl: "",
@@ -2846,26 +3170,28 @@
       remarks: "",
       receiptNo: 0,
     });
-    scheduleSave();
+    scheduleSaveNow();
     renderDonations();
     focusNewRow("donation-body", id);
   });
   $("add-expense").addEventListener("click", () => {
     if (scope.expenses !== "daily") return;
     const day = workDay();
-    const it = (state.expenseItems || [])[0];
-    const id = uid();
+    const id = tmpId();
     state.expenses.push({
       id,
       date: day,
-      itemId: it ? it.id : "",
-      amount: it && !it.variable ? it.price : 0,
+      itemId: "",
+      itemName: "",
+      itemNameMl: "",
+      amountOverridden: false,
+      amount: 0,
       person: "",
       personMl: "",
       remarks: "",
       paymentMode: "Cash",
     });
-    scheduleSave();
+    scheduleSaveNow();
     renderExpenses();
     focusNewRow("expense-body", id);
   });
@@ -2997,8 +3323,20 @@
     busyStart(t("exporting"));
     try {
       if (!(await flushEdits())) throw new Error($("banner").textContent || t("notSavedExport"));
+      const clash = orderSaveError();
+      if (clash) throw new Error(clash);
       const res = await fetch("/api/export");
-      if (!res.ok) throw new Error("Export failed");
+      if (res.status === 503) {
+        showUpgrade();
+        return;
+      }
+      if (!res.ok) {
+        let msg = "Export failed";
+        try {
+          msg = (await res.json()).error || msg;
+        } catch (_) {}
+        throw new Error(msg);
+      }
       const blob = await res.blob();
       const dispo = res.headers.get("Content-Disposition") || "";
       const m = dispo.match(/filename="([^"]+)"/);
@@ -3075,14 +3413,20 @@
     $("combine-screen").classList.add("hidden");
     busyStart(t("combining"));
     try {
-      if (!(await flushEdits())) {
-        combineResult(false, t("combineBad"), [failTable([{ check: "Current books", here: $("banner").textContent || t("notSavedExport"), other: "" }])]);
+      const saved = await flushEdits();
+      const clash = orderSaveError();
+      if (!saved || clash) {
+        combineResult(false, t("combineBad"), [failTable([{ check: "Current books", here: clash || $("banner").textContent || t("notSavedExport"), other: "" }])]);
         return;
       }
       const fd = new FormData();
       fd.append("file", file, file.name);
       const res = await fetch("/api/combine", { method: "POST", body: fd });
       const data = await res.json();
+      if (res.status === 503 && data.upgrading) {
+        showUpgrade();
+        return;
+      }
       if (!res.ok) throw new Error(data.error || res.statusText);
       if (!data.ok) {
         combineResult(false, t("combineBad"), [failTable(data.incompatible || [])]);
@@ -3317,17 +3661,204 @@
   $("day-prev").addEventListener("click", () => stepDay(-1));
   $("day-next").addEventListener("click", () => stepDay(1));
 
-  window.addEventListener("focus", async () => {
-    if (blocked || !state || dirty || saveRunning || saveQueued) return;
-    try {
-      const data = await api("/api/reload-excel", { method: "POST" });
-      if (data.changed) {
-        applyPayload(data);
-        renderAll();
-        showBanner(t("loadedFromExcel"));
+  // --- Apply to existing entries -------------------------------------------------------------
+  // Rows keep a snapshot of their pooja / item / type, so editing a master leaves old entries
+  // alone. This dialog copies the master's current name (and price) onto the entries in a date
+  // range on request: a dry run shows what would change, Apply does it.
+  const APPLY_KIND = { poojas: "pooja", expenseItems: "expenseItem", donationTypes: "donationType" };
+  const ad = { kind: "", master: null, seq: 0, timer: null };
+
+  function applyButton(kind, master) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "btn apply-btn";
+    b.textContent = t("applyExisting");
+    b.title = t("applyExisting");
+    b.addEventListener("click", () => openApply(kind, master));
+    return b;
+  }
+
+  function applyRequest(dryRun) {
+    return {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        kind: APPLY_KIND[ad.kind],
+        id: String(ad.master.id),
+        dateFrom: $("apply-from").value,
+        dateTo: $("apply-to").value,
+        overwriteOverridden: ad.kind !== "donationTypes" && $("apply-over").checked,
+        dryRun,
+      }),
+    };
+  }
+
+  function entriesWord(n) {
+    return n === 1 ? "entry" : "entries";
+  }
+
+  function closeApply() {
+    ad.seq += 1;
+    clearTimeout(ad.timer);
+    $("apply-screen").classList.add("hidden");
+  }
+
+  function previewApply(delay) {
+    clearTimeout(ad.timer);
+    const seq = (ad.seq += 1);
+    const from = $("apply-from").value;
+    const to = $("apply-to").value;
+    const box = $("apply-preview");
+    const go = $("apply-go");
+    go.disabled = true;
+    box.classList.remove("bad");
+    $("apply-error").textContent = "";
+    if (from && to && to < from) {
+      box.textContent = t("applyBadRange");
+      box.classList.add("bad");
+      return;
+    }
+    box.textContent = t("applyChecking");
+    ad.timer = setTimeout(async () => {
+      try {
+        const data = await api("/api/apply", applyRequest(true));
+        if (seq !== ad.seq) return;
+        const n = Number(data.count || 0);
+        const k = Number(data.skipped || 0);
+        let text = `${n} ${entriesWord(n)} will change`;
+        if (ad.kind !== "donationTypes") text += `; ${k} kept because their amount was edited by hand`;
+        box.textContent = text + ".";
+        go.disabled = n === 0;
+      } catch (err) {
+        if (seq !== ad.seq || err.upgrading) return;
+        box.textContent = "";
+        $("apply-error").textContent = err.message;
       }
-    } catch (_) {}
+    }, delay == null ? 250 : delay);
+  }
+
+  async function openApply(kind, master) {
+    if (blocked || !state || !master) return;
+    hideCombo();
+    busyStart(t("saving"));
+    let ok = false;
+    try {
+      ok = await flushEdits(); // the server must hold the master as it is shown now
+    } finally {
+      busyEnd();
+    }
+    if (!ok) return;
+    if (isTmp(master.id)) {
+      showBanner(t("applySaveFirst"), true);
+      return;
+    }
+    ad.kind = kind;
+    ad.master = master;
+    $("apply-title").textContent = t("applyTitle") + " · " + displayName(master);
+    $("apply-what").textContent = t({ poojas: "applyWhatPooja", expenseItems: "applyWhatItem", donationTypes: "applyWhatType" }[kind]);
+    $("apply-from").value = periodFrom();
+    $("apply-to").value = periodTo();
+    $("apply-over").checked = false;
+    $("apply-over-wrap").classList.toggle("hidden", kind === "donationTypes");
+    $("apply-screen").classList.remove("hidden");
+    $("apply-from").focus();
+    previewApply(0);
+  }
+
+  async function runApply() {
+    if (!ad.master || $("apply-go").disabled) return;
+    const req = applyRequest(false);
+    const kind = ad.kind;
+    closeApply();
+    busyStart(t("applying"));
+    try {
+      const data = await api("/api/apply", req);
+      const fresh = await api("/api/state");
+      applyPayload(fresh, { fromImport: true });
+      renderAll();
+      const n = Number(data.count || 0);
+      const k = Number(data.skipped || 0);
+      let msg = t("applyDone").replace("{n}", n).replace("{entries}", entriesWord(n));
+      if (kind !== "donationTypes" && k) msg += t("applyDoneKept").replace("{k}", k);
+      showBanner(msg);
+    } catch (err) {
+      if (!err.upgrading) showBanner(err.message, true);
+    } finally {
+      busyEnd();
+    }
+  }
+
+  ["apply-from", "apply-to", "apply-over"].forEach((id) => {
+    $(id).addEventListener("change", () => previewApply());
   });
+  $("apply-cancel").addEventListener("click", closeApply);
+  $("apply-go").addEventListener("click", runApply);
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && !$("apply-screen").classList.contains("hidden")) {
+      ev.preventDefault();
+      closeApply();
+    }
+  });
+
+  // --- Upgrading screen ----------------------------------------------------------------------
+  // The first start after an update moves the books into the new store in the background. While
+  // that runs the server answers 503 {"upgrading":true}; this panel shows the progress and then
+  // reloads everything.
+  let upgradePoll = null;
+  function paintUpgrade(st) {
+    st = st || {};
+    const total = Number(st.total || 0);
+    const done = Number(st.done || 0);
+    const bar = $("upgrade-bar");
+    const fill = $("upgrade-fill");
+    if (total > 0) {
+      const pct = Math.max(2, Math.min(100, Math.round((done * 100) / total)));
+      bar.classList.remove("indeterminate");
+      fill.style.width = pct + "%";
+      bar.setAttribute("aria-valuenow", String(pct));
+      $("upgrade-count").textContent = `${done.toLocaleString("en-IN")} of ${total.toLocaleString("en-IN")}`;
+    } else {
+      bar.classList.add("indeterminate");
+      fill.style.width = "";
+      bar.removeAttribute("aria-valuenow");
+      $("upgrade-count").textContent = "";
+    }
+    $("upgrade-step").textContent = st.message || "";
+  }
+  function showUpgrade(st) {
+    $("upgrade-screen").classList.remove("hidden", "failed");
+    $("upgrade-error").textContent = "";
+    paintUpgrade(st);
+    if (upgradePoll) return;
+    const tick = async () => {
+      let status = null;
+      try {
+        status = await (await fetch("/api/upgrade-status")).json();
+      } catch (_) {
+        upgradePoll = setTimeout(tick, 400);
+        return;
+      }
+      paintUpgrade(status);
+      if (status.upgrading) {
+        upgradePoll = setTimeout(tick, 400);
+        return;
+      }
+      upgradePoll = null;
+      try {
+        await boot(status);
+      } catch (err) {
+        $("activate-screen").classList.remove("hidden");
+        $("activate-error").textContent = err.message;
+      }
+    };
+    upgradePoll = setTimeout(tick, 0);
+  }
+  function showUpgradeFailed(status) {
+    $("upgrade-screen").classList.remove("hidden");
+    $("upgrade-screen").classList.add("failed");
+    $("upgrade-step").textContent = "";
+    $("upgrade-error").textContent = (status && status.error) || t("upgradeFatal");
+  }
 
   let licenceInfo = null;
   function renderLicenceStatus() {
@@ -3355,7 +3886,7 @@
       showVersion(data.version || "");
     } catch (_) {}
   }
-  async function boot() {
+  async function boot(upgradeStatus) {
     if (blocked) return;
     applyI18n();
     const data = await api("/api/bootstrap");
@@ -3367,6 +3898,16 @@
       return;
     }
     $("activate-screen").classList.add("hidden");
+    if (data.upgrading) {
+      showUpgrade(data.upgrade);
+      return;
+    }
+    if (!data.state && !data.setup) {
+      // the upgrade is over but there are no books: it failed (the old files are untouched)
+      showUpgradeFailed(upgradeStatus);
+      return;
+    }
+    $("upgrade-screen").classList.add("hidden");
     applyPayload(data);
     if (data.setup) $("setup-screen").classList.remove("hidden");
     else showApp();
