@@ -3318,7 +3318,7 @@
   $("day-next").addEventListener("click", () => stepDay(1));
 
   window.addEventListener("focus", async () => {
-    if (blocked || !state) return;
+    if (blocked || !state || dirty || saveRunning || saveQueued) return;
     try {
       const data = await api("/api/reload-excel", { method: "POST" });
       if (data.changed) {

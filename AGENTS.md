@@ -255,3 +255,8 @@ The app is free to install everywhere (Microsoft Store, Mac, Linux, offline Wind
 ### Windows installer (Setup.exe)
 
 `packaging/windows/TempleAccounts.iss` (Inno Setup, installed on the runner via choco if missing) wraps the onedir folder into one `TempleAccounts-Setup.exe` (`TempleAccounts-x.y.z-Setup.exe` on tags): Program Files install (admin), Start menu entry, optional desktop icon, uninstaller; data stays in `Documents\Temple Accounts` because the install folder is read-only. Unsigned, so SmartScreen may still warn; the zip remains for PCs without admin rights.
+
+## Responsiveness rules (Windows "Not responding")
+
+- The window's `closing` handler runs on the UI thread: it must return at once. Never call `evaluate_js`, sleep or build Excel in it. It cancels the first close and `_graceful_close()` (a thread) hides the window, flushes the page, writes the Excel once, then destroys the window and exits (12 s watchdog).
+- Excel rebuilds are debounced 1.5 s, serialised by `_excel_write_lock`, and `maybe_reload_excel()` skips while a write is pending/running (`_excel_busy`). `main()` sets `sys.setswitchinterval(0.0005)` so a workbook build cannot starve the UI thread. The page skips its focus-time reload while a save is pending.

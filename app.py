@@ -446,6 +446,8 @@ EDITABLE_SHEETS = {"Settings", "Poojas", "ExpenseItems", "DonationTypes", "Order
 
 _state_lock = threading.RLock()
 _excel_timer = None
+_excel_write_lock = threading.Lock()  # one workbook build at a time (a second would just double the CPU load)
+_excel_busy = False                   # True from "timer armed" until the file is written
 _last_excel_write = 0.0
 _excel_error = ""
 _httpd = None
@@ -939,32 +941,37 @@ def save_state(schedule_excel: bool = True):
 
 
 def schedule_excel_write():
-    global _excel_timer
+    global _excel_timer, _excel_busy
     with _state_lock:
+        _excel_busy = True
         if _excel_timer:
             _excel_timer.cancel()
-        _excel_timer = threading.Timer(0.5, write_operating_excel)
+        # Debounced: typing a row triggers many saves; build the workbook once things go quiet.
+        _excel_timer = threading.Timer(1.5, write_operating_excel)
         _excel_timer.daemon = True
         _excel_timer.start()
 
 
 def write_operating_excel():
-    global _last_excel_write, _excel_error
-    with _state_lock:
-        state = deepcopy(STATE)
-    try:
-        data_dir()
-        path = operating_path()
-        wb = build_workbook(state)
-        tmp = path.with_suffix(".tmp.xlsx")
-        tmp.write_bytes(save_xlsx_bytes(wb, lang_of(state)))
-        tmp.replace(path)
-        _last_excel_write = path.stat().st_mtime
-        _excel_error = ""
-    except PermissionError:
-        _excel_error = "Close operating.xlsx in Excel, then click Save."
-    except Exception as exc:
-        _excel_error = f"Could not write Excel: {exc}"
+    global _last_excel_write, _excel_error, _excel_busy
+    with _excel_write_lock:
+        with _state_lock:
+            state = deepcopy(STATE)
+            _excel_busy = False  # edits made from here on re-arm the timer
+        try:
+            data_dir()
+            path = operating_path()
+            wb = build_workbook(state)
+            tmp = path.with_suffix(".tmp.xlsx")
+            tmp.write_bytes(save_xlsx_bytes(wb, lang_of(state)))
+            with _state_lock:  # a focus-time reload must never see the new file before we know its mtime
+                tmp.replace(path)
+                _last_excel_write = path.stat().st_mtime
+            _excel_error = ""
+        except PermissionError:
+            _excel_error = "Close operating.xlsx in Excel, then click Save."
+        except Exception as exc:
+            _excel_error = f"Could not write Excel: {exc}"
 
 
 def master_roundtrip(item: dict, old: dict) -> bool:
@@ -1012,6 +1019,8 @@ def keep_live_excel_from_overwriting_ui(parsed: dict, previous: dict | None) -> 
 def maybe_reload_excel() -> bool:
     """If operating.xlsx is newer than our last write, parse it into STATE."""
     global STATE, _last_excel_write
+    if _excel_busy or _excel_write_lock.locked():
+        return False  # our own write is pending or running; the file is not an outside edit
     path = operating_path()
     if not path.exists():
         return False
@@ -3042,15 +3051,42 @@ def run_native_window() -> bool:
         import webview
         _window = webview.create_window("Temple Accounts", URL, width=1360, height=900, min_size=(1000, 650),
                                         js_api=NativeApi())
-        def _closing(*a):
-            # Let the page push any pending edit to the server, then write the live Excel once, before exit.
+        close_state = {"started": False, "done": False}
+
+        def _graceful_close():
+            """Runs off the UI thread: the window must stay responsive while pending edits are saved."""
+            threading.Timer(12.0, lambda: os._exit(0)).start()  # watchdog: never leave a zombie process
             try:
-                _window.evaluate_js("window.__templeFlush && window.__templeFlush()")
-                time.sleep(0.8)
+                try:
+                    _window.hide()  # looks instant to the user; the process quits right after
+                except Exception:
+                    pass
+                try:
+                    _window.evaluate_js("window.__templeFlush && window.__templeFlush()")
+                    time.sleep(0.8)
+                except Exception:
+                    pass
                 if STATE is not None:
                     write_operating_excel()
             except Exception:
                 pass
+            close_state["done"] = True
+            try:
+                _window.destroy()
+            except Exception:
+                pass
+            _shutdown()
+
+        def _closing(*a):
+            # Called on the UI thread: it must return at once. evaluate_js or a slow save here would
+            # deadlock / freeze the window ("Not responding"), so cancel this close and finish it in a thread.
+            if close_state["done"]:
+                return True
+            if not close_state["started"]:
+                close_state["started"] = True
+                threading.Thread(target=_graceful_close, daemon=True).start()
+            return False
+
         ev = getattr(_window, "events", None) or _window
         ev.closing += _closing
         ev.closed += lambda *a: _shutdown()
@@ -3068,6 +3104,7 @@ def run_native_window() -> bool:
 
 def main():
     global STATE, _httpd, _last_excel_write
+    sys.setswitchinterval(0.0005)  # background workbook builds must not starve the window's UI thread
     configure_stdio()
     try:
         os.chdir(app_dir())
