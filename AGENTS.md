@@ -64,19 +64,18 @@ Python **3.9** on the author’s Mac: keep `from __future__ import annotations`.
 
 `data/` lives next to the exe / next to `TempleAccounts.app` (parent of the `.app` bundle), or next to `app.py` in dev. If that folder is not writable on Mac, use `~/Library/Application Support/TempleAccounts`.
 
-JSON is the source of truth. Excel is a live working copy.
+SQLite (`data/temple.db`) is the source of truth from 1.2.0 (see *Storage (1.2.0)*). Excel is a one-way reference copy.
 
-1. First run: **Create new** (empty pooja and expense lists; opening cash/bank 0; temple name blank) or **Use existing** (user workbook).
-2. Existing file is loaded into `data/operating.xlsx` (live). That opened file is the source; there is no separate original to restore.
-3. Every UI save writes `data/state.json`, then debounces a rewrite of `operating.xlsx`.
-4. Window focus calls `POST /api/reload-excel`. If Excel is newer than our last write, parse it back into JSON (user may have edited in Excel). If Excel has the file open, write fails — banner: close Excel, then Save.
-5. **Export** builds a **new** xlsx from current JSON. It must not overwrite operating.
+1. First run: **Create new** (empty pooja and expense lists; opening cash/bank 0; temple name blank) or **Use existing** (user workbook, parsed once into the DB).
+2. Every UI change is one `POST /api/ops` (insert / update / delete by id) applied in a single SQLite transaction; `state.json` is no longer written.
+3. `operating.xlsx` is rebuilt in the background (about 60 s after the last edit and on close) for reference only and is never read back (no focus reload).
+4. **Export** builds a **new** xlsx from the current data. It must not overwrite `operating.xlsx`.
 
 Seeded masters are empty. Opening cash/bank start at 0. Header **From / To** is a view/export filter (`settings.dateFrom` / `dateTo`); it does not delete rows.
 
 ### Code map (where things live)
 
-**`app.py`** (single file, top to bottom): constants and transliteration (`transliterate_ml/en`, `_phonetic_*`, `person_stored/label`, vocab tables `NAKSH_ML`, `PAY_ML`, `NAME_ML`) · master names (`item_label`, `fill_item_ml`, `split_master_names`) · paths (`app_dir`, `web_dir`, `config_dir`, `data_dir`, `state_path`, `operating_path`, `license_path`) · **licensing** (`LicenceError`, `raw_machine_id`, `device_hash`, `licence_keys`, `verify_licence`, `licence_info`, `stored_licence`, `license_is_valid`, `save_license`) · state (`seed_state`, `normalize_state`, `load_state_from_disk`, `save_state`, `write_operating_excel`, `maybe_reload_excel`, `keep_live_excel_from_overwriting_ui`) · rules and maths (`period_bounds`, `clash_partners`, `validate_orders`, `assign_receipts`, `opening_at`, `apply_flow`, `month_flow*`, `period_boxes`, `months_in_period`, financial-year helpers) · Excel writer (`XFormula`, `XSheet`, `XBook`, `_pivot_cache_xml`, `_pivot_table_xml`, `save_xlsx_bytes`, `build_workbook`, `excel_font_name`) · Excel reader (`sheet_maps`, `parse_workbook`, `_parse_open_workbook`, `as_str/as_float/as_bool`) · export and combine (`state_for_export`, `take_backup`, `combine_problems`, `merge_states`) · HTTP (`Handler.do_GET/do_PUT/do_POST`, `parse_multipart`, `public_meta`) · process (`_shutdown`, `open_browser`, `configure_stdio`, `main`, `handle_cli` = only `--device-id`).
+**`app.py`** (single file, top to bottom): constants and transliteration (`transliterate_ml/en`, `_phonetic_*`, `person_stored/label`, vocab tables `NAKSH_ML`, `PAY_ML`, `NAME_ML`) · master names (`item_label`, `fill_item_ml`, `split_master_names`) · paths (`app_dir`, `web_dir`, `config_dir`, `data_dir`, `state_path`, `operating_path`, `license_path`) · **licensing** (`LicenceError`, `raw_machine_id`, `device_hash`, `licence_keys`, `verify_licence`, `licence_info`, `stored_licence`, `license_is_valid`, `save_license`) · state (`seed_state`, `normalize_state`, `load_state_from_disk`, `save_state`, `write_operating_excel`, ``Store` (SQLite), `UPGRADE``) · rules and maths (`period_bounds`, `clash_partners`, `validate_orders`, `assign_receipts`, `opening_at`, `apply_flow`, `month_flow*`, `period_boxes`, `months_in_period`, financial-year helpers) · Excel writer (`XFormula`, `XSheet`, `XBook`, `_pivot_cache_xml`, `_pivot_table_xml`, `save_xlsx_bytes`, `build_workbook`, `excel_font_name`) · Excel reader (`sheet_maps`, `parse_workbook`, `_parse_open_workbook`, `as_str/as_float/as_bool`) · export and combine (`state_for_export`, `take_backup`, `combine_problems`, `merge_states`) · HTTP (`Handler.do_GET/do_PUT/do_POST`, `parse_multipart`, `public_meta`) · process (`_shutdown`, `open_browser`, `configure_stdio`, `main`, `handle_cli` = only `--device-id`).
 
 **`web/app.js`** (one IIFE): i18n, transliteration and person helpers · period and opening-balance maths (`inPeriod`, `openingAt`, `applyFlow`, `setPeriodOpeningField`) · `combo()` searchable dropdown · API and autosave (`api`, `mergeById`, `scheduleSave`, `saveNow`, `runSave`, `applySaved`) · Poojas and Expense items tables · Orders/Expenses tables with Daily/Monthly/Yearly scope (`mountScope`, `setView`, `renderScoped`, `orderRow`, `expenseRow`, `periodCell`, clash marking) · Pivots (`renderDayPivot`, `renderMonthPivot`, `renderYearPivot`) · header (`paintTemple`, `paintOpening`) · busy shield and `flushEdits` · Combine Data screens · Malayalam keyboard (`buildKeyboard`, `kbdType`) · Start form (`showStartForm`) · upload/open · licence UI (`renderLicenceStatus`, `showActivateScreen`, `submitActivate`) and `boot()`.
 
@@ -87,19 +86,30 @@ Seeded masters are empty. Opening cash/bank start at 0. Header **From / To** is 
 | Method and path | Licence needed | Purpose |
 |---|---|---|
 | GET `/`, `/index.html`, `/styles.css`, `/app.js` | no | static UI |
-| GET `/api/bootstrap` | no | `{activated, deviceId, version, setup, state, meta, pivots, licence}` |
+| GET `/api/bootstrap` | no | `{activated, deviceId, version, setup, state, meta, pivots, licence, upgrading, upgrade}` (`state` is null while upgrading) |
+| GET `/api/upgrade-status` | no | `{upgrading, phase, done, total, message, error, source}`; the page polls it during the first-launch migration |
 | POST `/api/activate` | no | `{key}` → verify, store; failure 400 `{error, code}` (English) |
 | POST `/api/quit` | no | save and stop the server |
-| GET `/api/state` | yes | current state (runs the Excel reload check first) |
-| PUT `/api/state` | yes | autosave: normalise, validate (400 on error), assign receipts; lean reply (receipts + masters) |
+| GET `/api/state` | yes | current state (+ draft rows marked `draft:true`) |
+| POST `/api/ops` | yes | the page's saving path: `{ops:[insert/update/delete/settings]}` in ONE SQLite transaction (400 + op index, nothing applied, on a rule violation); reply has real ids, server-decided fields, masters, clashes |
+| PUT `/api/state` | yes | replace everything in one transaction (Create/Import/tests); normalise, validate, assign receipts |
+| POST `/api/apply` | yes | "Apply to existing entries": `{kind,id,dateFrom,dateTo,overwriteOverridden,dryRun}`; backup first, one transaction |
 | GET `/api/export` | yes | new workbook for the From–To range (never overwrites `operating.xlsx`) |
 | POST `/api/create` | yes | Create new Excel (empty masters) |
 | POST `/api/import`, `/api/open-another` | yes | Use existing Excel / header Open (multipart `file`) |
 | POST `/api/combine` | yes | merge another Temple workbook after checks (backup first) |
-| POST `/api/reload-excel` | yes | window-focus check: parse `operating.xlsx` back if newer |
 | POST `/api/save-excel`, `/api/backup`, `/api/create-replace` | yes | exist but the UI does not call them |
 
-### Data model (`data/state.json`; JSON is the truth, ids are `uuid4().hex[:12]`)
+### Storage (1.2.0: SQLite)
+
+- `data/temple.db` (SQLite, WAL, `synchronous=FULL`, `PRAGMA user_version=1`) is the ONLY live store. `state.json` and `operating.xlsx` are never read back after the first launch. Full contract: `docs/SQLITE_1_2.md`.
+- The server keeps an in-memory `STATE` dict in the shape below for pivots, export, clash checks and Combine; each change is applied to the DB (one transaction) and `STATE` together under `_state_lock`. Ids are INTEGER AUTOINCREMENT in the DB and strings of those integers in JSON.
+- Add-row INSERTS a placeholder row at once (a draft until it has the mandatory fields; receipts are assigned when a row first becomes complete). Field edits are UPDATEs by id, Delete is by id. No foreign keys: each order/expense/donation stores a SNAPSHOT of its pooja/item/type (name, nameMl, frequency, price) so editing a master never changes old entries; `amountOverridden` marks hand-typed amounts; the per-master "Apply to existing entries" button (date range, dry-run preview) copies the new values onto old rows and keeps overridden amounts unless told otherwise.
+- First launch after the update: `Store.migrate_if_needed()` builds `temple.db` from `operating.xlsx` (first) merged by id with `state.json` (rows only in one of them are kept; JSON names win in Malayalam books), verifies counts/sums/receipts/integrity in a temp file, then renames it into place. The old files are copied to `backups/pre-sqlite_<time>/` and never deleted. The page shows an "Upgrading your data" screen meanwhile.
+- `operating.xlsx` is a one-way reference copy (rebuilt about 60 s after the last edit and on close; first of each day also kept in `backups/`). Rolling DB backups in `backups/temple_*.db` (last 5). Slow operations (over 500 ms) are logged to `temple.log`.
+- Downgrading to 1.0.x / 1.1.x is not supported: an old version loads the stale `state.json` from before the upgrade.
+
+### Data model (in-memory `STATE`, the shape the page and API use; ids are strings)
 
 - `settings`: `templeName`, `fyStart` (books start), `dateFrom`, `dateTo`, `openingCash`, `openingBank`, `periodOpenings` (`{ "YYYY-MM-DD": {cash, bank} }`), `nextReceipt`, `language` (`en`|`ml`).
 - `poojas[]`: `id`, `name`, `nameMl`, `frequency` (`one|day|month|year|duration`), `price`, `variable`, `duplicatesAllowed`. `expenseItems[]`: `id`, `name`, `nameMl`, `price`, `variable`. Both sorted by English name.
@@ -114,7 +124,7 @@ Seeded masters are empty. Opening cash/bank start at 0. Header **From / To** is 
 | Create new / Use existing Excel, Start form, Open | *Architecture* above, *Product rules* |
 | Poojas and Expense items masters (alphabetical, unique names) | *Product rules* |
 | Orders and Expenses, Daily/Monthly/Yearly views, receipts, duplicate rows, clash blocking | *Product rules* |
-| Autosave (400 ms), live `operating.xlsx`, reload on window focus, Excel-open banner | *Architecture* |
+| Autosave (diff to `/api/ops`, 400 ms; inserts at once), SQLite store, one-way Excel copy, upgrade screen, Apply to existing entries | *Storage (1.2.0)* |
 | Opening cash/bank per period, locked fields, double-click to change | *Product rules* |
 | Pivots Daily/Monthly/Yearly (UI) and native PivotTables (Excel) | *Product rules* |
 | Combine Data (merge another workbook, backup, full mismatch list) | *Product rules* |
@@ -126,9 +136,9 @@ Seeded masters are empty. Opening cash/bank start at 0. Header **From / To** is 
 
 ### Testing
 
-- `python -m pytest tests -q` runs 15 licence tests with a throwaway keypair (`tests/licence_helpers.py` points the app at a temp config and data dir via `TEMPLE_LICENCE_KEYS` and `TEMPLE_DATA_DIR`). Both CI workflows run it before building.
+- `python -m pytest tests -q` runs the licence, donation, Excel, snapshot, SQLite store, migration (Excel first / JSON fallback / merge / corruption) tests with a throwaway keypair (`tests/licence_helpers.py` points the app at a temp config and data dir via `TEMPLE_LICENCE_KEYS` and `TEMPLE_DATA_DIR`). Both CI workflows run it before building.
 - Other env hooks: `TEMPLE_PORT`, `TEMPLE_NO_BROWSER=1`.
-- There are no committed browser tests. UI changes are checked by hand in a browser (or a throwaway Playwright script) against `python3 app.py`.
+- Browser tests: `python3 tests_ui/test_front.py` drives `web/` against a fake server with Playwright (needs `pip install playwright` and a chromium; CI installs it). Migration and 10k-volume checks used throwaway scripts against `python3 app.py` with `TEMPLE_DATA_DIR`, `TEMPLE_LICENCE_KEYS`, `TEMPLE_PORT`, `TEMPLE_NO_BROWSER=1`.
 
 ---
 
@@ -259,4 +269,4 @@ The app is free to install everywhere (Microsoft Store, Mac, Linux, offline Wind
 ## Responsiveness rules (Windows "Not responding")
 
 - The window's `closing` handler runs on the UI thread: it must return at once. Never call `evaluate_js`, sleep or build Excel in it. It cancels the first close and `_graceful_close()` (a thread) hides the window, flushes the page, writes the Excel once, then destroys the window and exits (12 s watchdog).
-- Excel rebuilds are debounced 1.5 s, serialised by `_excel_write_lock`, and `maybe_reload_excel()` skips while a write is pending/running (`_excel_busy`). `main()` sets `sys.setswitchinterval(0.0005)` so a workbook build cannot starve the UI thread. The page skips its focus-time reload while a save is pending.
+- The reference Excel rebuild is debounced (about 60 s after the last edit, once on close), serialised by `_excel_write_lock`, and never blocks a save. `main()` sets `sys.setswitchinterval(0.0005)` so a workbook build cannot starve the UI thread. There is no Excel read-back and no focus-time reload any more.

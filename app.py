@@ -34,7 +34,7 @@ PORT = int(os.environ.get("TEMPLE_PORT") or 8765)  # TEMPLE_PORT: tests only
 URL = f"http://{HOST}:{PORT}"
 
 
-APP_VERSION = "1.1.0"  # keep identical to the VERSION file
+APP_VERSION = "1.2.0"  # keep identical to the VERSION file
 
 MAROON = "7B1E1E"
 GOLD = "F4E1B5"
