@@ -47,7 +47,7 @@ def test_excel_first_with_counts_sums_receipts_identical(store_env):
     st.start(background=False)
     assert sums(app.STATE) == sums(books)
     assert json.loads(sqlite3.connect(st.path).execute("select value from settings where key='migrated_from'").fetchone()[0]) == "excel"
-    assert snapshot_of(store_env.root) == before                         # old files untouched, never deleted
+    assert snapshot_of(store_env.root) == {k: v for k, v in before.items() if k != "state.json"}   # state.json is removed after a verified migration (its copy is in backups/pre-sqlite_*)
     pre = list((store_env.root / "backups").glob("pre-sqlite_*"))
     assert len(pre) == 1 and {p.name for p in pre[0].iterdir()} == {"operating.xlsx", "state.json"}
     assert {p.name: p.read_bytes() for p in pre[0].iterdir()} == before
@@ -86,7 +86,7 @@ def test_json_fallback_when_excel_is_corrupt(store_env):
     before = snapshot_of(store_env.root)
     store_env.store().start(background=False)
     assert sums(app.STATE) == sums(books)
-    assert snapshot_of(store_env.root) == before
+    assert snapshot_of(store_env.root) == {k: v for k, v in before.items() if k != "state.json"}   # state.json is removed after a verified migration (its copy is in backups/pre-sqlite_*)
 
 
 def test_failure_mid_way_cleans_up_and_falls_back(store_env):
@@ -106,7 +106,7 @@ def test_failure_mid_way_cleans_up_and_falls_back(store_env):
     assert sums(app.STATE) == sums(books)                                 # the json attempt succeeded
     assert json.loads(sqlite3.connect(st.path).execute("select value from settings where key='migrated_from'").fetchone()[0]) == "json"
     assert not (store_env.root / "temple.db.migrating").exists()
-    assert snapshot_of(store_env.root) == before
+    assert snapshot_of(store_env.root) == {k: v for k, v in before.items() if k != "state.json"}   # state.json is removed after a verified migration (its copy is in backups/pre-sqlite_*)
 
 
 def test_both_sources_fail_is_fatal_and_leaves_everything_alone(store_env):
@@ -164,7 +164,9 @@ def test_empty_and_corrupt_db_files_are_replaced_from_old_files(store_env):
     store_env.store().start(background=False)
     assert sums(app.STATE) == sums(books)
     app.STORE.close()
-    # corrupt file: moved aside (kept), then migrated again
+    # corrupt file: moved aside (kept), then migrated again (state.json was removed by the first migration,
+    # so put the old file back as a user restoring from backups/pre-sqlite_* would)
+    (store_env.root / "state.json").write_text(json.dumps(books, ensure_ascii=False), encoding="utf-8")
     (store_env.root / "temple.db").write_bytes(b"garbage garbage garbage garbage" * 10)
     app.STATE = None
     st = store_env.store()
@@ -271,3 +273,23 @@ def test_slow_migration_is_logged(store_env, monkeypatch):
     monkeypatch.setattr(app, "SLOW_MS", -1)     # everything counts as slow
     store_env.store().start(background=False)
     assert "slow migration" in (store_env.tmp / "temple.log").read_text()
+
+
+def test_state_json_removed_only_after_verified_migration_and_kept_in_backup(store_env):
+    app = store_env.app
+    books = seeded(store_env, 20, excel=False)
+    store_env.store().start(background=False)
+    assert not (store_env.root / "state.json").exists()
+    pre = list((store_env.root / "backups").glob("pre-sqlite_*"))
+    assert len(pre) == 1 and (pre[0] / "state.json").exists()
+    assert sums(app.STATE) == sums(books)
+
+
+def test_excel_is_the_only_source_when_both_exist_no_merge(store_env):
+    app = store_env.app
+    books = seeded(store_env, 12)                       # excel and json both written, same content
+    js = json.loads((store_env.root / "state.json").read_text(encoding="utf-8"))
+    js["orders"] = js["orders"][:3]                     # json "older": must not matter, nor add rows
+    (store_env.root / "state.json").write_text(json.dumps(js), encoding="utf-8")
+    store_env.store().start(background=False)
+    assert len(app.STATE["orders"]) == len(books["orders"])

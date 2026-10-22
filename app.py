@@ -448,6 +448,7 @@ EDITABLE_SHEETS = {"Settings", "Poojas", "ExpenseItems", "DonationTypes", "Order
 _state_lock = threading.RLock()
 _excel_timer = None
 _excel_write_lock = threading.Lock()  # one workbook build at a time (a second would just double the CPU load)
+_excel_armed = False                  # a background Excel write is waiting on its timer
 _excel_busy = False                   # True from "timer armed" until the file is written
 _last_excel_write = 0.0
 _excel_error = ""
@@ -949,24 +950,30 @@ def save_state(schedule_excel: bool = True):
 
 
 def schedule_excel_write():
-    global _excel_timer, _excel_busy
+    """Background, coalesced: the reference workbook is rewritten at most every EXCEL_INTERVAL seconds while
+    edits keep coming (first edit arms a timer; edits in the wait are covered by that same write)."""
+    global _excel_timer, _excel_busy, _excel_armed
     with _state_lock:
         _excel_busy = True
-        if _excel_timer:
-            _excel_timer.cancel()
-        # Debounced (EXCEL_DEBOUNCE, ~60 s after the LAST edit): the workbook is a one-way reference copy.
-        _excel_timer = threading.Timer(EXCEL_DEBOUNCE, write_operating_excel)
+        if _excel_armed:
+            return
+        _excel_armed = True
+        _excel_timer = threading.Timer(EXCEL_INTERVAL, write_operating_excel)
         _excel_timer.daemon = True
         _excel_timer.start()
 
 
 def write_operating_excel():
-    global _last_excel_write, _excel_error, _excel_busy
+    global _last_excel_write, _excel_error, _excel_busy, _excel_armed
     with _excel_write_lock:
         t0 = time.time()
         with _state_lock:
+            _excel_armed = False   # an edit from here on arms the next write
             state = deepcopy(STATE)
+            txn = STORE.txn_id if STORE is not None else 0
             _excel_busy = False  # edits made from here on re-arm the timer
+        if state is None:
+            return
         try:
             data_dir()
             path = operating_path()
@@ -977,11 +984,16 @@ def write_operating_excel():
             _last_excel_write = path.stat().st_mtime
             _excel_error = ""
             _daily_excel_copy(path)
+            if STORE is not None:
+                STORE.mark_excel(txn)
         except PermissionError:
             _excel_error = "Close operating.xlsx in Excel, then click Save."
         except Exception as exc:
             _excel_error = f"Could not write Excel: {exc}"
         slow_log("excel", time.time() - t0)
+    # edits that arrived while this write was running need another pass
+    if STORE is not None and STORE.txn_id != txn and not _excel_error:
+        schedule_excel_write()
 
 
 def master_roundtrip(item: dict, old: dict) -> bool:
@@ -2912,14 +2924,15 @@ def merge_states(cur: dict, other: dict):
 # serialised after the lock is released.
 
 SCHEMA_VERSION = 1
-EXCEL_DEBOUNCE = 60.0        # seconds after the last edit before operating.xlsx is rebuilt
+EXCEL_INTERVAL = 5.0         # operating.xlsx is rewritten in the background at most this often while editing
 BACKUP_INTERVAL = 600.0      # at most one rolling DB backup per 10 minutes while editing
 BACKUP_KEEP = 5
 DAILY_EXCEL_KEEP_DAYS = 30
 SLOW_MS = 500
 DRAFTS = {"orders": {}, "expenses": {}, "donations": {}}
 STORE = None
-_META_KEYS = ("schema", "migrated_from", "migrated_at")
+_META_KEYS = ("schema", "migrated_from", "migrated_at", "last_txn_id", "last_txn_time", "last_excel_txn_id",
+              "last_excel_time", "last_export_txn_id", "last_export_file")
 _NO_PAGE_FIELDS = ("id", "pos", "draft", "receiptNo")   # the server decides these on /api/ops
 
 UPGRADE = {"upgrading": False, "phase": "idle", "done": 0, "total": 0, "message": "", "error": "", "source": "none"}
@@ -3152,6 +3165,8 @@ class Store:
         self._backup_thread = None
         self._hook = None                       # tests: called with a stage name during migration
         self.thread = None
+        self.txn_id = 0                         # last committed transaction (also stored in settings)
+        self.excel_txn_id = -1                  # transaction the operating.xlsx on disk reflects
 
     # ---- connection / schema -------------------------------------------------
     @property
@@ -3209,6 +3224,45 @@ class Store:
                     pass
                 self.conn.close()
                 self.conn = None
+
+    # ---- transaction tracking (key/value rows in `settings`) ----------------------
+    def _bump_txn(self, c) -> None:
+        """Inside the write transaction: last_txn_id + 1 and its time, so Excel / export freshness is exact."""
+        cur = self._meta_get(c, "last_txn_id") or 0
+        self._next_txn = int(cur) + 1
+        for k, v in (("last_txn_id", self._next_txn), ("last_txn_time", now_iso())):
+            c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES(?, ?)", (k, _jdump(v)))
+
+    def _after_commit_txn(self) -> None:
+        self.txn_id = getattr(self, "_next_txn", self.txn_id)
+
+    def _meta_put(self, **kv) -> None:
+        with _state_lock:
+            c = self.conn
+            if c is None:
+                return
+            try:
+                c.execute("BEGIN IMMEDIATE")
+                for k, v in kv.items():
+                    c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES(?, ?)", (k, _jdump(v)))
+                c.execute("COMMIT")
+            except sqlite3.Error:
+                try:
+                    c.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+
+    def load_txn(self) -> None:
+        c = self.conn
+        self.txn_id = int(self._meta_get(c, "last_txn_id") or 0)
+        self.excel_txn_id = int(self._meta_get(c, "last_excel_txn_id") or -1)
+
+    def excel_stale(self) -> bool:
+        return self.excel_txn_id != self.txn_id or not operating_path().exists()
+
+    def mark_excel(self, txn_id: int) -> None:
+        self.excel_txn_id = txn_id
+        self._meta_put(last_excel_txn_id=txn_id, last_excel_time=now_iso())
 
     @staticmethod
     def _meta_get(c, key):
@@ -3298,6 +3352,7 @@ class Store:
             if settings is None:
                 self._publish(None)
                 return None
+            self.load_txn()
             if purge_empty_drafts:
                 c.execute("BEGIN IMMEDIATE")
                 try:
@@ -3562,6 +3617,7 @@ class Store:
                         self._do_op(c, op, tmap, touched, renum, new_ids)
                     except StoreError as err:
                         raise StoreError(str(err), i)
+                self._bump_txn(c)
                 c.execute("COMMIT")
             except BaseException:
                 try:
@@ -3572,6 +3628,7 @@ class Store:
             reply = self._refresh_after_commit(touched, renum)
             reply["ids"] = new_ids
             self.dirty = True
+            self._after_commit_txn()
         schedule_excel_write()
         self.maybe_backup()
         slow_log("ops", time.time() - t0)
@@ -3643,6 +3700,7 @@ class Store:
             c.execute("BEGIN IMMEDIATE")
             try:
                 idmap = self._write_state(c, state, keep_drafts, reserved)
+                self._bump_txn(c)
                 c.execute("COMMIT")
             except BaseException:
                 try:
@@ -3652,6 +3710,7 @@ class Store:
                 raise
             self.load_state()
             self.dirty = True
+            self._after_commit_txn()
         schedule_excel_write()
         slow_log("replace_all", time.time() - t0)
         return idmap
@@ -3762,6 +3821,7 @@ class Store:
             try:
                 for rid, row in final.items():
                     self._update_row(c, rkind, int(rid), row, False)
+                self._bump_txn(c)
                 c.execute("COMMIT")
             except BaseException:
                 try:
@@ -3772,6 +3832,7 @@ class Store:
             reply = self._refresh_after_commit({(rkind, rid): True for rid in final}, set())
             self.clashes = self._compute_clashes()
             self.dirty = True
+            self._after_commit_txn()
             out = self._apply_reply(list(final.values()), skipped, False, rkind)
             out["rows"] = reply["rows"]
             out["clashes"] = dict(self.clashes)
@@ -3876,69 +3937,9 @@ class Store:
             _upg(upgrading=False, phase="failed", error=str(exc) or "Upgrade failed.",
                  message="Your data could not be upgraded.")
 
-    _MERGE_FIELDS = {
-        "orders": ("date", "amount", "paymentMode", "refNumber", "nakshathra", "periodStart", "periodEnd",
-                   "poojaId", "receiptNo"),
-        "expenses": ("date", "amount", "paymentMode", "remarks", "itemId"),
-        "donations": ("date", "amount", "paymentMode", "refNumber", "remarks", "nakshathra", "typeId", "receiptNo"),
-    }
-    _NAME_FIELDS = {"orders": ("name", "nameMl"), "expenses": ("person", "personMl"),
-                    "donations": ("name", "nameMl")}
-
-    def _merge_excel_with_json(self, xl: dict) -> dict:
-        """Excel is the first source, but the Excel can be a little behind (a save in the last moments, or
-        an Excel left open) and in Malayalam mode its name columns are display labels. So when state.json
-        is also there: rows only in the JSON are kept (they were added after the last Excel write), rows
-        only in the Excel are kept (added by hand), rows in both take the Excel's values (hand edits win),
-        names stay from the JSON in Malayalam mode, and the order the user built the books in is kept."""
-        try:
-            with (self.root / "state.json").open(encoding="utf-8") as f:
-                js = normalize_state(json.load(f))
-        except Exception:
-            return xl
-        ml_book = (xl.get("settings", {}).get("language") or js["settings"].get("language")) == "ml"
-        out = dict(xl)
-        for kind in ("orders", "expenses", "donations"):
-            xrows = {as_str(r.get("id")): r for r in xl.get(kind) or []}
-            merged, seen = [], set()
-            for jr in js.get(kind) or []:
-                rid = as_str(jr.get("id"))
-                xr = xrows.get(rid)
-                if xr is None:
-                    merged.append(jr)
-                else:
-                    row = dict(jr)
-                    for f in self._MERGE_FIELDS[kind]:
-                        if f in xr and xr.get(f) not in (None,) and xr.get(f) != jr.get(f):
-                            row[f] = xr[f]
-                    if not ml_book:
-                        for f in self._NAME_FIELDS[kind]:
-                            if as_str(xr.get(f)) != as_str(jr.get(f)):
-                                row[f] = xr.get(f)
-                    merged.append(row)
-                seen.add(rid)
-            merged.extend(r for rid, r in xrows.items() if rid not in seen)
-            out[kind] = merged
-        # masters: the Excel's, plus any the JSON has that the Excel lacks (matched by id, then name)
-        for kind in ("poojas", "expenseItems", "donationTypes"):
-            base = list(js.get(kind) or []) if ml_book else list(xl.get(kind) or [])
-            extra = list(xl.get(kind) or []) if ml_book else list(js.get(kind) or [])
-            ids = {as_str(m.get("id")) for m in base}
-            names = {as_str(m.get("name")).lower() for m in base}
-            for m in extra:
-                if as_str(m.get("id")) not in ids and as_str(m.get("name")).lower() not in names:
-                    base.append(m)
-            out[kind] = base
-        st = dict(js.get("settings") or {})
-        st.update({k: v for k, v in (xl.get("settings") or {}).items() if v not in (None, "")})
-        st["nextReceipt"] = max(int((xl.get("settings") or {}).get("nextReceipt") or 1),
-                                int((js.get("settings") or {}).get("nextReceipt") or 1))
-        out["settings"] = st
-        return out
-
     def _load_source(self, source: str) -> dict:
         if source == "excel":
-            return self._merge_excel_with_json(parse_workbook(self.root / "operating.xlsx"))
+            return parse_workbook(self.root / "operating.xlsx")
         with (self.root / "state.json").open(encoding="utf-8") as f:
             return normalize_state(json.load(f))
 
@@ -3989,6 +3990,8 @@ class Store:
             self._write_state(c, state, False, {}, progress, renumber=True)
             c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('migrated_from', ?)", (_jdump(source),))
             c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('migrated_at', ?)", (_jdump(now_iso()),))
+            for k, v in (("last_txn_id", 1), ("last_txn_time", now_iso())):
+                c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES(?, ?)", (k, _jdump(v)))
             c.execute("COMMIT")
             _upg(done=total, phase="verifying", message="Checking every record...")
             self._verify(c, state)
@@ -4002,6 +4005,12 @@ class Store:
                 except OSError:
                     pass
         os.replace(tmp, self.path)
+        # The verified database is the only live copy now. state.json would only mislead an old version, and
+        # both old files were already copied untouched into backups/pre-sqlite_<time>/.
+        try:
+            (self.root / "state.json").unlink()
+        except OSError:
+            pass
 
     @staticmethod
     def _verify(c, state: dict) -> None:
@@ -4117,11 +4126,12 @@ def _daily_excel_copy(path: Path) -> None:
 
 def _final_flush() -> None:
     """Window close / Quit: rebuild the Excel reference copy if it is stale, one last DB backup. Never raises."""
-    global _excel_timer
+    global _excel_timer, _excel_armed
     try:
         if _excel_timer:
             _excel_timer.cancel()
-        if STATE is not None and (_excel_busy or not operating_path().exists()):
+        _excel_armed = False
+        if STATE is not None and (STORE is None or STORE.excel_stale()):
             write_operating_excel()
     except Exception:
         pass
@@ -4257,13 +4267,26 @@ class Handler(BaseHTTPRequestHandler):
             clash = _clash_error(STATE)
             if clash:
                 return self._json({"error": clash}, 400)
+            txn = STORE.txn_id if STORE is not None else None
+            # Nothing changed since the last export (same transaction): hand out that file, no rebuild.
+            if STORE is not None and txn is not None:
+                last = Store._meta_get(STORE.conn, "last_export_txn_id")
+                fname = Store._meta_get(STORE.conn, "last_export_file")
+                cached = data_dir() / "exports" / as_str(fname) if fname else None
+                if last == txn and cached is not None and cached.is_file():
+                    slow_log("export-cached", time.time() - t0)
+                    return self._bytes(cached.read_bytes(),
+                                       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                       filename=cached.name)
             state = state_for_export(STATE)
         wb = build_workbook(state, for_export=True)
         raw = save_xlsx_bytes(wb, lang_of(state))
         slow_log("export", time.time() - t0)
-        name = f"Temple_Export_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
+        name = f"Temple_Export_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
         dest = data_dir() / "exports" / name
         dest.write_bytes(raw)
+        if STORE is not None and txn is not None:
+            STORE._meta_put(last_export_txn_id=txn, last_export_file=name)
         self._bytes(raw, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     filename=name)
 

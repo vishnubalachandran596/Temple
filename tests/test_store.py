@@ -341,7 +341,7 @@ def test_slow_log(store_env):
 def test_excel_is_one_way_debounced_and_daily_copy(store_env, monkeypatch):
     app, st = opened(store_env, 6)
     monkeypatch.undo()   # real schedule_excel_write again
-    monkeypatch.setattr(app, "EXCEL_DEBOUNCE", 0.4)
+    monkeypatch.setattr(app, "EXCEL_INTERVAL", 0.4)
     app.STORE = st
     app.STATE = st.state
     op = app.operating_path()
@@ -375,7 +375,7 @@ def test_excel_is_one_way_debounced_and_daily_copy(store_env, monkeypatch):
 def test_final_flush_writes_excel_and_backs_up(store_env, monkeypatch):
     app, st = opened(store_env, 4)
     monkeypatch.undo()
-    monkeypatch.setattr(app, "EXCEL_DEBOUNCE", 3600)
+    monkeypatch.setattr(app, "EXCEL_INTERVAL", 3600)
     app.STORE, app.STATE = st, st.state
     st.apply_ops([{"op": "settings", "fields": {"templeName": "Closing"}}])
     assert not app.operating_path().exists()

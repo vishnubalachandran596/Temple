@@ -6,7 +6,7 @@ import app
 
 
 def test_saves_coalesce_into_one_debounced_write(monkeypatch):
-    monkeypatch.setattr(app, "EXCEL_DEBOUNCE", 0.3)
+    monkeypatch.setattr(app, "EXCEL_INTERVAL", 0.3)
     app.STATE = app.seed_state()
     for _ in range(20):
         app.save_state()

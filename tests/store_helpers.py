@@ -28,6 +28,8 @@ class Env:
 def new_env(monkeypatch) -> Env:
     signer = Signer()
     app, tmp = load_app(signer)
+    if not hasattr(app, "_real_schedule_excel_write"):
+        app._real_schedule_excel_write = app.schedule_excel_write
     monkeypatch.setattr(app, "schedule_excel_write", lambda: None)
     monkeypatch.setattr(app, "STATE", None)
     monkeypatch.setattr(app, "STORE", None)
