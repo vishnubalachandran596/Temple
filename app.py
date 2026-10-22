@@ -2277,9 +2277,14 @@ def build_workbook(state: dict, for_export: bool = False) -> "XBook":
 
     # Orders / Expenses double as the pivot sources: Excel Tables whose last columns are helper
     # fields (Year, Month, Weekday, ...). Import reads columns by header name and ignores them.
+    # rowOrder = the row's place in the books (the sheets list rows by date, the books keep the order the user
+    # built them in, e.g. a duplicate placed below its original). Import / Open / migration sort by it.
+    o_pos = {x.get("id"): i + 1 for i, x in enumerate(orders)}
+    d_pos = {x.get("id"): i + 1 for i, x in enumerate(donations)}
+    e_pos = {x.get("id"): i + 1 for i, x in enumerate(expenses)}
     o_head = ["id", "date", "receiptNo", "poojaId", "poojaName", "periodStart", "periodEnd", "amount", "name",
               "nakshathra", "paymentMode", "refNumber", "nameMl", "Year", "Month", "Weekday", "FinancialYear",
-              "CashOrBank", "Count", "poojaNameEn", "poojaNameMl", "frequency"]
+              "CashOrBank", "Count", "poojaNameEn", "poojaNameMl", "frequency", "rowOrder"]
     o_rows = []
     for o in sorted_orders:
         d = o.get("date") or ""
@@ -2290,14 +2295,14 @@ def build_workbook(state: dict, for_export: bool = False) -> "XBook":
                        vocab_label(o.get("nakshathra") or "", NAKSH_ML, lang),
                        vocab_label(o.get("paymentMode") or "Cash", PAY_ML, lang), o.get("refNumber"),
                        o.get("nameMl") or "", y, ym, wd, fy, "Bank" if is_bank_mode(o.get("paymentMode")) else "Cash", 1,
-                       *_snapshot_names("orders", o, state), row_frequency(o, state)])
+                       *_snapshot_names("orders", o, state), row_frequency(o, state), o_pos.get(o.get("id"))])
     sh = bk.sheet("Orders")
     table(sh, o_head, o_rows)
     sh.table = ("OrdersData", "A1:%s%d" % (col_letter(len(o_head)), 1 + max(len(o_rows), 1)), o_head)
     sh.autofilter = ""
 
     d_head = ["id", "date", "receiptNo", "typeId", "typeName", "amount", "name", "nakshathra", "paymentMode", "refNumber", "remarks",
-              "nameMl", "Year", "Month", "Weekday", "FinancialYear", "CashOrBank", "Count", "typeNameEn", "typeNameMl"]
+              "nameMl", "Year", "Month", "Weekday", "FinancialYear", "CashOrBank", "Count", "typeNameEn", "typeNameMl", "rowOrder"]
     d_rows = []
     for dn in sorted_donations:
         d = dn.get("date") or ""
@@ -2308,14 +2313,14 @@ def build_workbook(state: dict, for_export: bool = False) -> "XBook":
                        vocab_label(dn.get("paymentMode") or "Cash", PAY_ML, lang), dn.get("refNumber"),
                        dn.get("remarks"), dn.get("nameMl") or "", y, ym, wd, fy,
                        "Bank" if is_bank_mode(dn.get("paymentMode")) else "Cash", 1,
-                       *_snapshot_names("donations", dn, state)])
+                       *_snapshot_names("donations", dn, state), d_pos.get(dn.get("id"))])
     sh = bk.sheet("Donations")
     table(sh, d_head, d_rows)
     sh.table = ("DonationsData", "A1:%s%d" % (col_letter(len(d_head)), 1 + max(len(d_rows), 1)), d_head)
     sh.autofilter = ""
 
     e_head = ["id", "date", "itemId", "itemName", "amount", "person", "remarks", "paymentMode", "personMl",
-              "Year", "Month", "Weekday", "FinancialYear", "CashOrBank", "Count", "itemNameEn", "itemNameMl"]
+              "Year", "Month", "Weekday", "FinancialYear", "CashOrBank", "Count", "itemNameEn", "itemNameMl", "rowOrder"]
     e_rows = []
     for e in sorted_expenses:
         d = e.get("date") or ""
@@ -2324,7 +2329,7 @@ def build_workbook(state: dict, for_export: bool = False) -> "XBook":
                        person_view(e.get("person"), e.get("personMl"), lang), e.get("remarks"),
                        vocab_label(e.get("paymentMode") or "Cash", PAY_ML, lang), e.get("personMl") or "",
                        y, ym, wd, fy, "Bank" if is_bank_mode(e.get("paymentMode")) else "Cash", 1,
-                       *_snapshot_names("expenses", e, state)])
+                       *_snapshot_names("expenses", e, state), e_pos.get(e.get("id"))])
     sh = bk.sheet("Expenses")
     table(sh, e_head, e_rows)
     sh.table = ("ExpensesData", "A1:%s%d" % (col_letter(len(e_head)), 1 + max(len(e_rows), 1)), e_head)
@@ -2447,6 +2452,20 @@ def sheet_maps(ws) -> list[dict]:
             item[h] = row[i] if i < len(row) else None
         out.append(item)
     return out
+
+
+def _in_row_order(rows: list) -> list:
+    """Workbooks written by 1.2.0 carry rowOrder (the place in the books): sort by it, stable. Older workbooks
+    have none and keep the sheet order (by date)."""
+    def key(r):
+        try:
+            return float(r.get("rowOrder"))
+        except (TypeError, ValueError):
+            return None
+    keys = [key(r) for r in rows]
+    if not rows or any(k is None for k in keys):
+        return rows
+    return [r for _, r in sorted(zip(keys, rows), key=lambda t: t[0])]
 
 
 SETTING_ALIASES = {
@@ -2593,7 +2612,7 @@ def _parse_open_workbook(wb) -> dict:
                 "price": as_float(row.get("price")),
                 "variable": as_bool(row.get("variable")) if row.get("variable") is not None else True,
             })
-    order_rows = sheet_maps(wb["Orders"])
+    order_rows = _in_row_order(sheet_maps(wb["Orders"]))
     for row in order_rows:
         pay = parse_vocab(as_str(row.get("paymentMode")) or "Cash", PAY_EN, PAYMENT_MODES, "Cash")
         nak = parse_vocab(as_str(row.get("nakshathra")), NAKSH_EN, NAKSHATHRAS + [""], "")
@@ -2620,7 +2639,7 @@ def _parse_open_workbook(wb) -> dict:
         type_by_name[as_str(t.get("name"))] = t["id"]
         if t.get("nameMl"):
             type_by_name[t["nameMl"]] = t["id"]
-    donation_rows = sheet_maps(wb["Donations"]) if "Donations" in names else []
+    donation_rows = _in_row_order(sheet_maps(wb["Donations"])) if "Donations" in names else []
     if "Donations" in names:
         for row in donation_rows:
             state["donations"].append({
@@ -2636,7 +2655,7 @@ def _parse_open_workbook(wb) -> dict:
                 "nameMl": as_str(row.get("nameMl")),
                 "typeId": as_str(row.get("typeId")) or type_by_name.get(as_str(row.get("typeName")), ""),
             })
-    expense_rows = sheet_maps(wb["Expenses"]) if "Expenses" in names else []
+    expense_rows = _in_row_order(sheet_maps(wb["Expenses"])) if "Expenses" in names else []
     if "Expenses" in names:
         for row in expense_rows:
             pay = parse_vocab(as_str(row.get("paymentMode")) or "Cash", PAY_EN, PAYMENT_MODES, "Cash")
@@ -3937,9 +3956,26 @@ class Store:
             _upg(upgrading=False, phase="failed", error=str(exc) or "Upgrade failed.",
                  message="Your data could not be upgraded.")
 
+    def _keep_row_order(self, state: dict) -> dict:
+        """Workbooks from 1.0.x / 1.1.x list rows by date and have no rowOrder column. state.json (when still
+        there) remembers the order the books were built in: use it ONLY to order rows whose ids exist in both
+        (no rows are added or changed); anything only in the Excel follows in its Excel order."""
+        try:
+            with (self.root / "state.json").open(encoding="utf-8") as f:
+                old = json.load(f)
+        except Exception:
+            return state
+        for kind in ("orders", "expenses", "donations"):
+            rank = {as_str(r.get("id")): i for i, r in enumerate(old.get(kind) or []) if isinstance(r, dict)}
+            if not rank:
+                continue
+            inf = len(rank)
+            state[kind] = sorted(state.get(kind) or [], key=lambda r: rank.get(as_str(r.get("id")), inf))
+        return state
+
     def _load_source(self, source: str) -> dict:
         if source == "excel":
-            return parse_workbook(self.root / "operating.xlsx")
+            return self._keep_row_order(parse_workbook(self.root / "operating.xlsx"))
         with (self.root / "state.json").open(encoding="utf-8") as f:
             return normalize_state(json.load(f))
 
