@@ -220,7 +220,6 @@
       kbdPick: "Click a name field to type into it",
       notSavedChip: "Not saved",
       applyExisting: "Apply to existing entries",
-      applyExistingShort: "Apply to existing entries",
       applyTitle: "Apply to existing entries",
       applyWhatPooja: "Copies the current name, frequency and price of this pooja onto the orders in the date range below.",
       applyWhatItem: "Copies the current name and price of this expense item onto the expenses in the date range below.",
