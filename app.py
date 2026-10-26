@@ -1158,9 +1158,8 @@ def validate_orders(state: dict) -> str | None:
         if not row_complete("donations", d):
             return "Each donation needs date, type and payment mode."
     for e in state["expenses"]:
-        has_any = e.get("person") or e.get("remarks")
-        if has_any and not row_complete("expenses", e):
-            return "Each expense needs date, item, person and remarks."
+        if not row_complete("expenses", e):
+            return "Each expense needs a date and an item."
     names = [as_str(p.get("name")).lower() for p in state["poojas"] if as_str(p.get("name"))]
     if len(names) != len(set(names)):
         return "Pooja names must be unique."
@@ -1217,13 +1216,14 @@ _APPLY_KINDS = {"pooja": "orders", "expenseItem": "expenses", "donationType": "d
 
 
 def row_complete(kind: str, row: dict) -> bool:
-    """A row is complete (not a draft) per contract section 2."""
+    """A row is complete (not a draft) per contract section 2. An expense counts as soon as it has a date and an
+    item: person and remarks are optional details, saved by later updates."""
     if kind == "orders":
         return bool(row.get("date") and row.get("poojaId") and row.get("paymentMode"))
     if kind == "donations":
         return bool(row.get("date") and row.get("typeId") and row.get("paymentMode"))
     if kind == "expenses":
-        return bool(row.get("date") and row.get("itemId") and row.get("person") and row.get("remarks"))
+        return bool(row.get("date") and row.get("itemId"))
     raise ValueError(f"Unknown row kind: {kind}")
 
 
@@ -3243,7 +3243,7 @@ def _row_complete_fallback(kind: str, row: dict) -> bool:
     if kind == "donations":
         return bool(row.get("date") and row.get("typeId") and row.get("paymentMode"))
     if kind == "expenses":
-        return bool(row.get("date") and row.get("itemId") and row.get("person") and row.get("remarks"))
+        return bool(row.get("date") and row.get("itemId"))
     return True
 
 
@@ -3565,6 +3565,8 @@ class Store:
                             d, _ = self._row_dict(kind, r)
                             if not _draft_has_content(kind, d):
                                 c.execute(f"DELETE FROM {KINDS[kind]['table']} WHERE id=?", (r["id"],))
+                            elif _row_complete(kind, d):   # rule relaxed (expense: date + item): promote old drafts
+                                self._update_row(c, kind, int(r["id"]), d, False)
                     c.execute("COMMIT")
                 except BaseException:
                     c.execute("ROLLBACK")

@@ -86,7 +86,8 @@ def test_row_complete():
     assert not app.row_complete("donations", {"date": "", "typeId": "1", "paymentMode": "Cash"})
     assert not app.row_complete("donations", {"date": "d", "typeId": "", "paymentMode": "Cash"})
     assert app.row_complete("expenses", {"date": "d", "itemId": "1", "person": "p", "remarks": "r"})
-    assert not app.row_complete("expenses", {"date": "d", "itemId": "1", "person": "p", "remarks": ""})
+    assert app.row_complete("expenses", {"date": "d", "itemId": "1"}), "person and remarks are optional"
+    assert not app.row_complete("expenses", {"date": "d", "itemId": ""})
     assert "needs date, pooja" in app.validate_orders(
         {**books(), "orders": [{"id": "z", "date": "2026-01-01", "poojaId": "", "paymentMode": "Cash"}]})
 

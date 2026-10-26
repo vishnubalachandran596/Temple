@@ -19,7 +19,7 @@ Stack rules still apply (AGENTS.md): one Python file `app.py` (stdlib + openpyxl
 - The `Poojas`/`ExpenseItems`/`DonationTypes` masters keep their fields (name, nameMl, frequency, price, variable, duplicatesAllowed).
 
 ## 2. Drafts
-- Add-row INSERTS immediately with placeholders (donation `amount` 0; order `poojaId` ""; etc.). Completeness rule (same as `validate_orders`): order = date + poojaId + paymentMode; donation = date + paymentMode; expense = date + itemId + person + remarks.
+- Add-row INSERTS immediately with placeholders (donation `amount` 0; order `poojaId` ""; etc.). Completeness rule (same as `validate_orders`): order = date + poojaId + paymentMode; donation = date + paymentMode; expense = date + itemId (person and remarks are optional details saved by later updates; Add pre-fills the first item so the row counts at once; rows held back by the old rule are promoted at startup).
 - Server computes `draft` (incomplete). Drafts are stored in the DB but are NOT in the in-memory `STATE` lists used for pivots/export/Excel/clash/receipts (keep them in `DRAFTS = {"orders": {}, "expenses": {}, "donations": {}}`); `GET /api/state` returns them inside the arrays marked `"draft": true` so a reload shows the placeholder row; a row leaves draft when an update makes it complete.
 - Receipt numbers are assigned ONLY when an order/donation first becomes complete (shared series, `settings.nextReceipt`, same transaction). Empty drafts (no user content) are deleted at startup.
 

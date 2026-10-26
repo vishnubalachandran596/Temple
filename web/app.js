@@ -228,6 +228,8 @@
       notSavedExport: "Fix the highlighted problem first, then try again.",
       kbdPick: "Click a name field to type into it",
       notSavedChip: "Not saved",
+      saveFailed: "Could not save: {why}. The row is red; it will be retried, or fix it.",
+      noServer: "the app could not reach its local server",
       applyExisting: "Apply to existing entries",
       applyTitle: "Apply to existing entries",
       applyWhatPooja: "Copies the current name, frequency and price of this pooja onto the orders in the date range below.",
@@ -1633,9 +1635,10 @@
       }
     } catch (err) {
       if (err.upgrading) return false;
-      showBanner(err.message, true);
+      const why = err.message === "Failed to fetch" || err.name === "TypeError" ? t("noServer") : err.message;
+      markFailed(batch, { opIndex: err.opIndex, message: why });
+      showBanner(t("saveFailed").replace("{why}", why), true);
       setSaveChip("error");
-      markFailed(batch, err);
       paintOrderRows();
       // a lost connection or a server hiccup is retried; a refused edit waits for the next edit
       if (!err.status || err.status >= 500) {
@@ -2029,7 +2032,7 @@
   const REQUIRED = {
     orders: [["date", "fDate"], ["poojaId", "fPooja"], ["paymentMode", "fPayment"]],
     donations: [["date", "fDate"], ["typeId", "fType"], ["paymentMode", "fPayment"]],
-    expenses: [["date", "fDate"], ["itemId", "fItem"], ["person", "fPerson"], ["remarks", "fRemarks"]],
+    expenses: [["date", "fDate"], ["itemId", "fItem"]],
   };
   function missingFields(kind, r) {
     return (REQUIRED[kind] || []).filter(([k]) => !S(r[k]).trim()).map(([, label]) => t(label));
@@ -2083,6 +2086,27 @@
       note.classList.toggle("hidden", !n);
     });
   }
+
+  // Selecting (focusing) a red row shows why it is red as a red message on top; leaving it restores
+  // whatever the banner showed before (a booking clash, or nothing).
+  let rowBanner = false;
+  document.addEventListener("focusin", (ev) => {
+    if (!state) return;
+    if (ev.target && ev.target.tagName === "BUTTON") return; // a banner shifting the layout would swallow the click
+    const tr = ev.target && ev.target.closest ? ev.target.closest("tr[data-id]") : null;
+    const body = tr && tr.parentElement;
+    const kind = body && Object.keys(DRAFT_BODIES).find((k) => DRAFT_BODIES[k] === body.id);
+    const r = kind && ((state[kind] || []).find((x) => String(x.id) === String(tr.dataset.id)));
+    const p = r ? rowProblem(kind, r) : null;
+    if (p) {
+      rowBanner = true;
+      showBanner(p.msg, true);
+    } else if (rowBanner) {
+      rowBanner = false;
+      const err = orderSaveError();
+      showBanner(err, !!err);
+    }
+  });
 
   function dupButton(onClick) {
     const b = document.createElement("button");
@@ -3390,7 +3414,9 @@
       remarks: "",
       paymentMode: "Cash",
     };
-    if (typeFilter.expenses) applyItemToRow(row0, itemById(typeFilter.expenses));
+    // the item is mandatory: the filtered item, else the first one, so the row counts from the start
+    const firstItem = typeFilter.expenses ? itemById(typeFilter.expenses) : (state.expenseItems || [])[0];
+    if (firstItem) applyItemToRow(row0, firstItem);
     state.expenses.push(row0);
     scheduleSaveNow();
     renderExpenses();
