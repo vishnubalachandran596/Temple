@@ -2369,32 +2369,135 @@ def build_workbook(state: dict, for_export: bool = False) -> "XBook":
            styles=[s_note])
     sh.row(2, [xl("Opening cash", lang), oc, xl("Opening bank", lang), ob],
            styles=[st("box"), st("box", fmt="money"), st("box"), st("box", fmt="money")])
+    pb = period_boxes(state)
+    sh.row(3, [xl("Closing cash", lang), pb["closingCash"], xl("Closing bank", lang), pb["closingBank"]],
+           styles=[st("box"), st("box", fmt="money"), st("box"), st("box", fmt="money")])
     for c, w in ((1, 24), (2, 16), (3, 12), (4, 12), (5, 3), (6, 24), (7, 16), (8, 12), (9, 3),
                  (10, 24), (11, 16), (12, 16), (13, 16), (14, 3), (15, 24), (16, 16), (17, 12)):
         sh.widths[c] = w
     hix = lambda heads, name: heads.index(name)
     sh.pivots.append({
-        "name": "OrdersPivot", "source": "OrdersData", "headers": o_head, "col": 1, "top": 4,
+        "name": "OrdersPivot", "source": "OrdersData", "headers": o_head, "col": 1, "top": 5,
         "rows": [hix(o_head, "Year"), hix(o_head, "Month"), hix(o_head, "date")],
         "pages": [hix(o_head, "poojaName"), hix(o_head, "CashOrBank"), hix(o_head, "FinancialYear")],
         "datas": [(hix(o_head, "amount"), "Income", 4), (hix(o_head, "Count"), "Orders", 3)]})
     sh.pivots.append({
-        "name": "ExpensesPivot", "source": "ExpensesData", "headers": e_head, "col": 6, "top": 4,
+        "name": "ExpensesPivot", "source": "ExpensesData", "headers": e_head, "col": 6, "top": 5,
         "rows": [hix(e_head, "Year"), hix(e_head, "Month"), hix(e_head, "date")],
         "pages": [hix(e_head, "itemName"), hix(e_head, "CashOrBank"), hix(e_head, "FinancialYear")],
         "datas": [(hix(e_head, "amount"), "Expenses", 4), (hix(e_head, "Count"), "Entries", 3)]})
     sh.pivots.append({
-        "name": "DonationsPivot", "source": "DonationsData", "headers": d_head, "col": 15, "top": 4,
+        "name": "DonationsPivot", "source": "DonationsData", "headers": d_head, "col": 15, "top": 5,
         "rows": [hix(d_head, "Year"), hix(d_head, "Month"), hix(d_head, "date")],
         "pages": [hix(d_head, "typeName"), hix(d_head, "CashOrBank"), hix(d_head, "FinancialYear")],
         "datas": [(hix(d_head, "amount"), "Donations", 4), (hix(d_head, "Count"), "Count", 3)]})
     sh.pivots.append({
-        "name": "DayBookPivot", "source": "TransactionsData", "headers": t_head, "col": 10, "top": 4,
+        "name": "DayBookPivot", "source": "TransactionsData", "headers": t_head, "col": 10, "top": 5,
         "rows": [hix(t_head, "Year"), hix(t_head, "Month"), hix(t_head, "Date")],
         "pages": [hix(t_head, "Account"), hix(t_head, "Weekday"), hix(t_head, "FinancialYear")],
         "datas": [(hix(t_head, "Income"), "Income total", 4), (hix(t_head, "Expense"), "Expense total", 4),
                   (hix(t_head, "Net"), "Net", 4)]})
+    if for_export:
+        add_summary_sheets(bk, state, lang)
     return bk
+
+
+def _summary_groups(state: dict, kind: str, rows: list, lang: str) -> list:
+    """[label, count, amount] per master (zero rows included), then any other snapshot name, alphabetical by
+    English name: the same grouping as the in-app pivots."""
+    masters = {"orders": state["poojas"], "expenses": state["expenseItems"],
+               "donations": state.get("donationTypes") or []}[kind]
+    groups: dict = {}
+    for m in masters:
+        groups.setdefault(as_str(m.get("name")).lower(), [item_label(m, lang), 0, 0.0])
+    for r in rows:
+        en, ml = _snapshot_names(kind, r, state)
+        if kind == "donations" and not (en or ml):
+            en, ml = "General", "ജനറൽ"
+        g = groups.setdefault(en.lower(), [_display_label(en, ml, lang), 0, 0.0])
+        g[1] += 1
+        g[2] += float(r.get("amount") or 0)
+    return [groups[k] for k in sorted(groups)]
+
+
+def add_summary_sheets(bk: "XBook", state: dict, lang: str) -> None:
+    """Static summary sheets for the exported period: 'Period summary' (the Yearly view) and one sheet per
+    month (the Monthly view). Each has opening cash/bank on top, Income (poojas), Donations as its own section,
+    Expenses, then income, expenses and closing cash/bank. Plain values, so they open the same everywhere."""
+    st = bk.style
+    s_head = st("head", "maroon", True, None, "center")
+    s_cell = st(border=True)
+    s_money = st(border=True, fmt="money")
+    s_label = st("box")
+    s_label_m = st("box", fmt="money")
+    s_total = st("box", "gold", True)
+    s_total_m = st("box", "gold", True, "money")
+    s_close = st("box", "green", True)
+    s_close_m = st("box", "green", True, "money")
+    s_title = st("title")
+    settings = state["settings"]
+    temple = person_label(settings.get("templeName") or "", lang)
+    df, dt = period_dates(settings)
+
+    def build(title: str, caption: str, opening: tuple, in_scope) -> None:
+        sh = bk.sheet(title)
+        sh.widths[1], sh.widths[2], sh.widths[3] = 34, 10, 16
+        sh.widths[4], sh.widths[5], sh.widths[6] = 16, 16, 16
+        sh.row(1, [("%s · %s" % (temple, caption) if temple else caption, s_title)])
+        sh.row(3, [xl("Opening cash", lang), opening[0], xl("Opening bank", lang), opening[1],
+                   xl("Opening", lang), opening[0] + opening[1]],
+               styles=[s_label, s_label_m, s_label, s_label_m, s_label, s_label_m])
+        orders = [o for o in state["orders"] if in_scope(o.get("date"))]
+        dons = [d for d in (state.get("donations") or []) if in_scope(d.get("date"))]
+        exps = [e for e in state["expenses"] if in_scope(e.get("date"))]
+        r = 5
+        totals = {}
+
+        def block(heading, first_head, kind, rows, key):
+            nonlocal r
+            sh.row(r, [(heading, s_title)])
+            r += 1
+            sh.row(r, [first_head, xl("Count", lang), xl("Amount", lang)], style=s_head)
+            amount = 0.0
+            for label, cnt, amt in _summary_groups(state, kind, rows, lang):
+                r += 1
+                sh.row(r, [label, cnt, amt], styles=[s_cell, s_cell, s_money])
+                amount += amt
+            r += 1
+            sh.row(r, [xl("Total", lang), len(rows), amount], styles=[s_total, s_total, s_total_m])
+            totals[key] = amount
+            r += 2
+
+        block(xl("Income", lang), xl("Pooja", lang), "orders", orders, "orders")
+        block(xl("Donations", lang), xl("Donation type", lang), "donations", dons, "donations")
+        income = totals["orders"] + totals["donations"]
+        sh.row(r, [xl("Total income", lang), None, income], styles=[s_total, s_total, s_total_m])
+        r += 2
+        block(xl("Expenses", lang), xl("Expense", lang), "expenses", exps, "expenses")
+        cash, bank = opening
+        for row in orders + dons:
+            amt = float(row.get("amount") or 0)
+            if is_bank_mode(row.get("paymentMode")):
+                bank += amt
+            else:
+                cash += amt
+        for e in exps:
+            amt = float(e.get("amount") or 0)
+            if is_bank_mode(e.get("paymentMode")):
+                bank -= amt
+            else:
+                cash -= amt
+        sh.row(r, [xl("Income", lang), income, xl("Expenses", lang), totals["expenses"]],
+               styles=[s_label, s_label_m, s_label, s_label_m])
+        r += 1
+        sh.row(r, [xl("Closing cash", lang), cash, xl("Closing bank", lang), bank, xl("Closing", lang), cash + bank],
+               styles=[s_close, s_close_m, s_close, s_close_m, s_close, s_close_m])
+
+    build("Period summary", "%s – %s" % (df, dt), opening_at(state, df), lambda d: in_period(d, settings))
+    for ym in months_in_period(state):
+        d0 = max(ym + "-01", df)
+        build(month_label(ym, lang), month_label(ym, lang), opening_at(state, d0),
+              lambda d, ym=ym: (d or "")[:7] == ym and in_period(d, settings))
 
 
 

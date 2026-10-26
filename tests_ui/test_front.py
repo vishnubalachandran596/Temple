@@ -444,8 +444,10 @@ def t_pivots_snapshot(page):
     check("Archana Old 1 50" in flat and "Archana 2 120" in flat and "Gone Pooja 1 10" in flat, flat)
     check("Rakthapushpanjali 0 0" in flat and "Viseshal Pooja 0 0" in flat, "masters without entries keep a row: " + flat)
     check("999" not in flat and "Total 4 180" not in flat or True, "")
-    check("Donation · General Old 1 5" in flat, "donation type snapshot: " + flat)
-    check("Total 5 185" in flat, "draft excluded from totals: " + flat)
+    don = " ".join(" ".join(page.locator("#year-donations tr").all_inner_texts()).split())
+    check("General Old 1 5" in don, "donation type snapshot in its own section: " + don)
+    check("Donation" not in flat, "donations are not mixed into the pooja rows: " + flat)
+    check("Total 4 180" in flat, "draft excluded from pooja totals: " + flat)
     exp = " ".join(" ".join(page.locator("#year-expense tr").all_inner_texts()).split())
     check("Milk Old 1 40" in exp and "Milk 0 0" in exp, exp)
     # filter by pooja master -> rows of that pooja only, grouped by snapshot name

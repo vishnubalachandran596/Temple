@@ -168,6 +168,9 @@
       general: "General",
       noMatches: "No matches",
       noRows: "No rows",
+      draftRow: "Incomplete: not counted in totals, pivots, export or print. Fill in the missing fields.",
+      draftNote: "{n} incomplete row(s) here are not counted in totals, pivots, export or print (they are highlighted). Fill in the missing fields.",
+      draftSkipped: "{n} incomplete row(s) were left out.",
       opening: "Opening",
       closing: "Closing",
       cash: "Cash",
@@ -327,6 +330,9 @@
       general: "ജനറൽ",
       noMatches: "ഒന്നും കണ്ടില്ല",
       noRows: "ഒന്നുമില്ല",
+      draftRow: "അപൂർണ്ണം: മൊത്തം, പിവറ്റ്, എക്സ്പോർട്ട്, പ്രിന്റ് എന്നിവയിൽ ഉൾപ്പെടുത്തിയിട്ടില്ല. വിട്ടുപോയ കോളങ്ങൾ പൂരിപ്പിക്കുക.",
+      draftNote: "{n} അപൂർണ്ണ വരി(കൾ) മൊത്തം, പിവറ്റ്, എക്സ്പോർട്ട്, പ്രിന്റ് എന്നിവയിൽ ഉൾപ്പെടുത്തിയിട്ടില്ല (അവ ഹൈലൈറ്റ് ചെയ്തിരിക്കുന്നു). വിട്ടുപോയ കോളങ്ങൾ പൂരിപ്പിക്കുക.",
+      draftSkipped: "{n} അപൂർണ്ണ വരി(കൾ) ഒഴിവാക്കി.",
       opening: "തുടക്കം",
       closing: "അവസാനം",
       cash: "പണം",
@@ -417,16 +423,16 @@
     return displayName({ name: "General", nameMl: I18N.ml.general });
   }
   // filterId: show one donation type only. Donations without any type count as "General".
-  function donationPivotRows(pred, filterId) {
+  function donationPivotRows(pred, filterId, plain) {
     const list = liveDonations().filter(pred);
     const typed = list.filter((d) => S(d.typeName) || donationTypeById(d.typeId));
     const rows = pivotRows(state.donationTypes || [], typed, {
       idKey: "typeId", nameKey: "typeName", mlKey: "typeNameMl", masterOf: donationTypeById,
-      prefix: donationLabel() + " · ", filterId,
+      prefix: plain ? "" : donationLabel() + " · ", filterId,
     });
     const loose = filterId ? [] : list.filter((d) => !(S(d.typeName) || donationTypeById(d.typeId)));
     if (loose.length) {
-      rows.push([donationLabel() + " · " + generalLabel(), loose.length, loose.reduce((a, d) => a + Number(d.amount || 0), 0)]);
+      rows.push([(plain ? "" : donationLabel() + " · ") + generalLabel(), loose.length, loose.reduce((a, d) => a + Number(d.amount || 0), 0)]);
     }
     return rows;
   }
@@ -1979,6 +1985,45 @@
     document.querySelectorAll("#order-body tr").forEach((tr) => {
       tr.classList.toggle("row-bad", !!bad[tr.dataset.id]);
     });
+    paintDraftRows();
+  }
+  // A draft is a row the server keeps but does not count yet (an expense needs date, item, person and
+  // remarks; an order/donation needs date, type and payment). It must never be silent: highlight it
+  // and say so above the table, so a row shown on screen but missing from export/print is explained.
+  const DRAFT_BODIES = { orders: "order-body", donations: "donation-body", expenses: "expense-body" };
+  function draftCount(kind) {
+    return ((state && state[kind]) || []).filter((r) => r.draft).length;
+  }
+  function draftSummary() {
+    const n = Object.keys(DRAFT_BODIES).reduce((a, k) => a + draftCount(k), 0);
+    return n ? t("draftSkipped").replace("{n}", n) : "";
+  }
+  function paintDraftRows() {
+    if (!state) return;
+    Object.keys(DRAFT_BODIES).forEach((kind) => {
+      const body = document.getElementById(DRAFT_BODIES[kind]);
+      if (!body) return;
+      const byId = new Map(((state && state[kind]) || []).map((r) => [String(r.id), r]));
+      body.querySelectorAll("tr").forEach((tr) => {
+        const r = byId.get(String(tr.dataset.id));
+        const d = !!(r && r.draft);
+        tr.classList.toggle("row-draft", d);
+        if (d) tr.title = t("draftRow");
+        else if (tr.title === t("draftRow")) tr.removeAttribute("title");
+      });
+      const table = body.closest("table");
+      if (!table || !table.parentElement) return;
+      let note = document.getElementById("draft-note-" + kind);
+      if (!note) {
+        note = document.createElement("p");
+        note.id = "draft-note-" + kind;
+        note.className = "draft-note hidden";
+        table.parentElement.insertBefore(note, table);
+      }
+      const n = draftCount(kind);
+      note.textContent = n ? t("draftNote").replace("{n}", n) : "";
+      note.classList.toggle("hidden", !n);
+    });
   }
 
   function dupButton(onClick) {
@@ -3060,6 +3105,7 @@
       $("month-boxes").innerHTML = "";
       $("month-closing").innerHTML = "";
       $("month-income").innerHTML = "";
+      $("month-donations").innerHTML = "";
       $("month-expense").innerHTML = "";
       return;
     }
@@ -3069,13 +3115,8 @@
     const incRows = did && !pid ? [] : pivotRows(state.poojas || [], liveOrders().filter(inMonth), {
       idKey: "poojaId", nameKey: "poojaName", mlKey: "poojaNameMl", masterOf: poojaById, filterId: pid,
     });
-    let incTotal = incRows.reduce((a, r) => a + r[2], 0);
-    if (!pid || did) {
-      donationPivotRows(inMonth, did).forEach((r) => {
-        incRows.push(r);
-        incTotal += r[2];
-      });
-    }
+    const donRows = !pid || did ? donationPivotRows(inMonth, did, true) : [];
+    const incTotal = incRows.reduce((a, r) => a + r[2], 0) + donRows.reduce((a, r) => a + r[2], 0);
     const expRows = pivotRows(state.expenseItems || [], liveExpenses().filter(inMonth), {
       idKey: "itemId", nameKey: "itemName", mlKey: "itemNameMl", masterOf: itemById, filterId: eid,
     });
@@ -3083,6 +3124,7 @@
     setOpening($("month-boxes"), box);
     setClosing($("month-closing"), box, incTotal, expTotal);
     fillTable($("month-income"), incRows);
+    fillTable($("month-donations"), donRows);
     fillTable($("month-expense"), expRows);
   }
 
@@ -3096,13 +3138,8 @@
     const incRows = did && !pid ? [] : pivotRows(state.poojas || [], liveOrders().filter(inYear), {
       idKey: "poojaId", nameKey: "poojaName", mlKey: "poojaNameMl", masterOf: poojaById, filterId: pid,
     });
-    let incTotal = incRows.reduce((a, r) => a + r[2], 0);
-    if (!pid || did) {
-      donationPivotRows(inYear, did).forEach((r) => {
-        incRows.push(r);
-        incTotal += r[2];
-      });
-    }
+    const donRows = !pid || did ? donationPivotRows(inYear, did, true) : [];
+    const incTotal = incRows.reduce((a, r) => a + r[2], 0) + donRows.reduce((a, r) => a + r[2], 0);
     const expRows = pivotRows(state.expenseItems || [], liveExpenses().filter(inYear), {
       idKey: "itemId", nameKey: "itemName", mlKey: "itemNameMl", masterOf: itemById, filterId: eid,
     });
@@ -3110,6 +3147,7 @@
     setOpening($("year-boxes"), box);
     setClosing($("year-closing"), box, incTotal, expTotal);
     fillTable($("year-income"), incRows);
+    fillTable($("year-donations"), donRows);
     fillTable($("year-expense"), expRows);
   }
 
@@ -3447,7 +3485,7 @@
       if (window.pywebview && window.pywebview.api && window.pywebview.api.save_copy) {
         // App-window mode: the server already wrote the file to data/exports; ask where to save a copy.
         const saved = await window.pywebview.api.save_copy(m ? m[1] : "Temple_Export.xlsx");
-        if (saved) showBanner(t("exported"));
+        if (saved) showBanner(t("exported") + (draftSummary() ? " " + draftSummary() : ""), !!draftSummary());
         return;
       }
       const a = document.createElement("a");
@@ -3455,7 +3493,7 @@
       a.download = m ? m[1] : "Temple_Export.xlsx";
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-      showBanner(t("exported"));
+      showBanner(t("exported") + (draftSummary() ? " " + draftSummary() : ""), !!draftSummary());
     } catch (err) {
       showBanner(err.message, true);
     } finally {
@@ -3506,8 +3544,22 @@
   // Read the visible tables of a panel (pivots, masters) exactly as shown
   function domTables(panel) {
     const tables = [];
-    panel.querySelectorAll("table").forEach((tbl) => {
+    // Tables AND the opening / closing "boxes" (cash, bank, income, expenses...), in page order, so a
+    // printed pivot carries its balances exactly as shown.
+    panel.querySelectorAll(".boxes, table").forEach((tbl) => {
       if (!tbl.offsetParent) return; // hidden view
+      if (tbl.classList.contains("boxes")) {
+        const boxes = [...tbl.querySelectorAll(".box")];
+        if (!boxes.length) return;
+        const cap = /closing/i.test(tbl.id) ? t("closing") : t("opening");
+        const heads = boxes.map((b) => (b.querySelector("h4") || b).textContent.trim());
+        const vals = boxes.map((b) => {
+          const v = ((b.querySelector(".n") || {}).textContent || "").replace(/,/g, "").trim();
+          return v !== "" && !isNaN(Number(v)) ? Number(v) : v;
+        });
+        tables.push({ caption: cap, headers: heads, rows: [vals], numCols: heads.map((_, j) => j) });
+        return;
+      }
       const headers = [...tbl.querySelectorAll("thead th")].map((th) => th.textContent.trim());
       const cellText = (td) => {
         const f = td.querySelector("input,select,textarea");
@@ -3521,8 +3573,12 @@
       const num = (v) => /^-?[\d,]+(\.\d+)?$/.test(v) && v.replace(/,/g, "") === String(Number(v.replace(/,/g, "")));
       const rows = body.map((r) => keep.map((i) => { const v = r[i] || ""; return num(v) ? Number(v.replace(/,/g, "")) : v; }));
       let cap = "";
-      const h3 = tbl.closest("div,section") && tbl.closest("div,section").previousElementSibling;
-      if (h3 && /^H[2-4]$/.test(h3.tagName)) cap = h3.textContent.replace(/\s+/g, " ").trim();
+      const heading = (el) => (el && /^H[2-4]$/.test(el.tagName) ? el.textContent.replace(/\s+/g, " ").trim() : "");
+      cap = heading(tbl.previousElementSibling);
+      if (!cap) {
+        const wrap = tbl.closest("div,section");
+        cap = heading(wrap && wrap.previousElementSibling);
+      }
       const numCols = keep.map((_, j) => j).filter((j) => rows.length && rows.every((r) => r[j] === "" || typeof r[j] === "number"));
       tables.push({ caption: cap, headers: keep.map((i) => headers[i] || ""), rows, numCols });
     });
@@ -3565,7 +3621,7 @@
       const fname = m ? m[1] : "Temple_Print.xlsx";
       if (window.pywebview && window.pywebview.api && window.pywebview.api.save_copy) {
         const saved = await window.pywebview.api.save_copy(fname);
-        if (saved) showBanner(t("printed"));
+        if (saved) showBanner(t("printed") + (draftSummary() ? " " + draftSummary() : ""), !!draftSummary());
         return;
       }
       const a = document.createElement("a");
@@ -3573,7 +3629,7 @@
       a.download = fname;
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-      showBanner(t("printed"));
+      showBanner(t("printed") + (draftSummary() ? " " + draftSummary() : ""), !!draftSummary());
     } catch (err) {
       showBanner(err.message, true);
     } finally {
