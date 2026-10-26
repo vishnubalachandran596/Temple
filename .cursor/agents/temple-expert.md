@@ -35,7 +35,7 @@ If the question is about the proposal campaign, pricing, the deck or past emails
 - Licensing is offline Ed25519: the website signs `VBL1-...` keys, the app holds only public keys in `config/licence_keys.json`. A key is bound to one computer (64-hex device hash), and the product, not to an app version: one key covers every release and build (direct, Microsoft Store, Mac). Copied `license.json` fails on another computer.
 - Orders/Expenses have Daily/Monthly/Yearly views (add only in Daily). Pivots: Daily/Monthly/Yearly. Combine Data merges another Temple workbook after full checks and a backup. Export shows a loader. The ക button is a Malayalam keyboard for fixing names. Excel has Settings, Poojas, ExpenseItems, Orders, Expenses, Transactions, Pivots (three native PivotTables).
 - Code map, API table, data model and feature index: `AGENTS.md` → Architecture. Tests: `python -m pytest tests -q`.
-- Two releases: push `main` gives `latest`; tag `release/x.y.z` (must match `VERSION`) gives versioned files.
+- Two releases: push to a `release/**` branch (never `main`) gives `latest`; tag `release/x.y.z` (must match `VERSION`) gives versioned files.
 
 ## Guardrails to repeat when relevant
 

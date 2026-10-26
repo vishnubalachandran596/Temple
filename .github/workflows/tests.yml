@@ -1,11 +1,21 @@
 name: Tests
 
+# CI rule (AGENTS.md "Packaging and releases"): private repo, and this matrix
+# includes macOS (10x minutes). Tests run only for `release/**` branches and
+# PRs into them, never for main or other branches; jobs carry the same guard.
 on:
   push:
+    branches: ["release/**"]
   pull_request:
+    branches: ["release/**"]
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   backend:
+    if: startsWith(github.ref, 'refs/heads/release/') || startsWith(github.base_ref, 'release/')
     strategy:
       fail-fast: false
       matrix:
@@ -20,6 +30,7 @@ jobs:
       - run: python -m pytest tests -q
 
   browser:
+    if: startsWith(github.ref, 'refs/heads/release/') || startsWith(github.base_ref, 'release/')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

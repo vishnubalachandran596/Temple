@@ -1,5 +1,7 @@
 name: Release versioned apps
 
+# Runs only for `release/*` tags (never from main or other branches). Every job
+# is guarded on the tag ref so a manual dispatch elsewhere does nothing.
 on:
   push:
     tags:
@@ -10,6 +12,7 @@ permissions:
 
 jobs:
   windows:
+    if: startsWith(github.ref, 'refs/tags/release/')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -86,6 +89,7 @@ jobs:
           if-no-files-found: error
 
   macos:
+    if: startsWith(github.ref, 'refs/tags/release/')
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -122,6 +126,7 @@ jobs:
           if-no-files-found: error
 
   linux:
+    if: startsWith(github.ref, 'refs/tags/release/')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -142,6 +147,7 @@ jobs:
           if-no-files-found: error
 
   release:
+    if: startsWith(github.ref, 'refs/tags/release/')
     needs: [windows, macos, linux]
     runs-on: ubuntu-latest
     steps:

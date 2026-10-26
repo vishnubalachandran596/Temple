@@ -74,7 +74,7 @@ def is_draft(kind, r):
         return not (r.get("date") and r.get("poojaId") and r.get("paymentMode"))
     if kind == "donations":
         return not (r.get("date") and r.get("paymentMode"))
-    return not (r.get("date") and r.get("itemId") and r.get("person") and r.get("remarks"))
+    return not (r.get("date") and r.get("itemId"))
 
 
 def bounds(o, p):

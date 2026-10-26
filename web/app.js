@@ -168,6 +168,12 @@
       general: "General",
       noMatches: "No matches",
       noRows: "No rows",
+      draftRow: "Not counted yet (missing: {fields}). It is kept, but left out of totals, pivots, export and print until you fill these in.",
+      unsavedRow: "Not saved yet. It is on screen only and will be saved in a moment.",
+      failedRow: "NOT SAVED: {msg}. It is on screen only; it will be retried, or fix the problem.",
+      draftNote: "{n} row(s) here are shown in red: not saved yet, failed to save, or incomplete (left out of totals, pivots, export and print). Hover a red row to see why.",
+      fDate: "date", fPooja: "pooja", fType: "donation type", fItem: "expense item", fPerson: "person", fRemarks: "remarks", fPayment: "payment mode",
+      draftSkipped: "{n} incomplete row(s) were left out.",
       opening: "Opening",
       closing: "Closing",
       cash: "Cash",
@@ -222,6 +228,8 @@
       notSavedExport: "Fix the highlighted problem first, then try again.",
       kbdPick: "Click a name field to type into it",
       notSavedChip: "Not saved",
+      saveFailed: "Could not save: {why}. The row is red; it will be retried, or fix it.",
+      noServer: "the app could not reach its local server",
       applyExisting: "Apply to existing entries",
       applyTitle: "Apply to existing entries",
       applyWhatPooja: "Copies the current name, frequency and price of this pooja onto the orders in the date range below.",
@@ -327,6 +335,12 @@
       general: "ജനറൽ",
       noMatches: "ഒന്നും കണ്ടില്ല",
       noRows: "ഒന്നുമില്ല",
+      draftRow: "ഇതുവരെ കണക്കിൽ ഇല്ല (വിട്ടുപോയത്: {fields}). വരി സൂക്ഷിച്ചിട്ടുണ്ട്, എന്നാൽ ഇവ പൂരിപ്പിക്കുന്നതുവരെ മൊത്തം, പിവറ്റ്, എക്സ്പോർട്ട്, പ്രിന്റ് എന്നിവയിൽ ഉൾപ്പെടില്ല.",
+      unsavedRow: "ഇതുവരെ സേവ് ചെയ്തിട്ടില്ല. ഇത് സ്ക്രീനിൽ മാത്രമാണ്, ഉടൻ സേവ് ചെയ്യും.",
+      failedRow: "സേവ് ആയില്ല: {msg}. ഇത് സ്ക്രീനിൽ മാത്രമാണ്; വീണ്ടും ശ്രമിക്കും, അല്ലെങ്കിൽ പ്രശ്നം പരിഹരിക്കുക.",
+      draftNote: "ഇവിടെ {n} വരി(കൾ) ചുവപ്പിൽ കാണിക്കുന്നു: ഇതുവരെ സേവ് ചെയ്തിട്ടില്ല, സേവ് പരാജയപ്പെട്ടു, അല്ലെങ്കിൽ അപൂർണ്ണം (മൊത്തം, പിവറ്റ്, എക്സ്പോർട്ട്, പ്രിന്റ് എന്നിവയിൽ ഇല്ല). കാരണം കാണാൻ ചുവന്ന വരിയിൽ മൗസ് വയ്ക്കുക.",
+      fDate: "തീയതി", fPooja: "പൂജ", fType: "സംഭാവന തരം", fItem: "ചെലവ് ഇനം", fPerson: "വ്യക്തി", fRemarks: "കുറിപ്പ്", fPayment: "പേയ്മെന്റ് രീതി",
+      draftSkipped: "{n} അപൂർണ്ണ വരി(കൾ) ഒഴിവാക്കി.",
       opening: "തുടക്കം",
       closing: "അവസാനം",
       cash: "പണം",
@@ -417,16 +431,16 @@
     return displayName({ name: "General", nameMl: I18N.ml.general });
   }
   // filterId: show one donation type only. Donations without any type count as "General".
-  function donationPivotRows(pred, filterId) {
+  function donationPivotRows(pred, filterId, plain) {
     const list = liveDonations().filter(pred);
     const typed = list.filter((d) => S(d.typeName) || donationTypeById(d.typeId));
     const rows = pivotRows(state.donationTypes || [], typed, {
       idKey: "typeId", nameKey: "typeName", mlKey: "typeNameMl", masterOf: donationTypeById,
-      prefix: donationLabel() + " · ", filterId,
+      prefix: plain ? "" : donationLabel() + " · ", filterId,
     });
     const loose = filterId ? [] : list.filter((d) => !(S(d.typeName) || donationTypeById(d.typeId)));
     if (loose.length) {
-      rows.push([donationLabel() + " · " + generalLabel(), loose.length, loose.reduce((a, d) => a + Number(d.amount || 0), 0)]);
+      rows.push([(plain ? "" : donationLabel() + " · ") + generalLabel(), loose.length, loose.reduce((a, d) => a + Number(d.amount || 0), 0)]);
     }
     return rows;
   }
@@ -1537,6 +1551,9 @@
       body: JSON.stringify({ ops: batch.ops }),
     });
     const ids = data.ids || {};
+    batch.info.forEach((it) => {
+      if (it.row) failedRows.delete(it.kind + "|" + it.row.id);
+    });
     const sentByRow = {};
     const sentKey = (kind, id) => kind + "|" + id;
     batch.info.forEach((it) => {
@@ -1587,12 +1604,25 @@
     return data;
   }
 
+  // Mark the rows of a failed request so they stay red until they really are saved. A refused op
+  // (400 with its index) marks just that row; any other failure marks every row of the request.
+  function markFailed(batch, err) {
+    if (!batch) return;
+    const hit = err.opIndex != null && batch.info[err.opIndex] ? [batch.info[err.opIndex]] : batch.info;
+    hit.forEach((it) => {
+      if (it.row && it.kind && (it.type === "insert" || it.type === "update")) {
+        failedRows.set(it.kind + "|" + it.row.id, err.message || "error");
+      }
+    });
+  }
+
   async function runSave() {
     if (!state || blocked) return false;
     const seq = editSeq;
+    let batch = null;
     try {
       for (let round = 0; round < 50; round += 1) {
-        const batch = buildBatch();
+        batch = buildBatch();
         if (batch.ops.length) {
           const data = await sendBatch(batch);
           if (data && data.masters) {
@@ -1605,7 +1635,9 @@
       }
     } catch (err) {
       if (err.upgrading) return false;
-      showBanner(err.message, true);
+      const why = err.message === "Failed to fetch" || err.name === "TypeError" ? t("noServer") : err.message;
+      markFailed(batch, { opIndex: err.opIndex, message: why });
+      showBanner(t("saveFailed").replace("{why}", why), true);
       setSaveChip("error");
       paintOrderRows();
       // a lost connection or a server hiccup is retried; a refused edit waits for the next edit
@@ -1979,7 +2011,102 @@
     document.querySelectorAll("#order-body tr").forEach((tr) => {
       tr.classList.toggle("row-bad", !!bad[tr.dataset.id]);
     });
+    paintDraftRows();
   }
+  // A draft is a row the server keeps but does not count yet (an expense needs date, item, person and
+  // remarks; an order/donation needs date, type and payment). It must never be silent: highlight it
+  // and say so above the table, so a row shown on screen but missing from export/print is explained.
+  const DRAFT_BODIES = { orders: "order-body", donations: "donation-body", expenses: "expense-body" };
+  function draftCount(kind) {
+    return ((state && state[kind]) || []).filter((r) => r.draft).length;
+  }
+  function draftSummary() {
+    const n = Object.keys(DRAFT_BODIES).reduce((a, k) => a + draftCount(k), 0);
+    return n ? t("draftSkipped").replace("{n}", n) : "";
+  }
+  // Per-row state, always visible in the row itself (red + hover text), whatever tab or view is shown:
+  //  - FAILED   the server refused / could not be reached for this row's edit
+  //  - UNSAVED  the row differs from what the server holds (new row, or edited since the last save)
+  //  - DRAFT    stored, but incomplete, so left out of totals / pivots / export / print
+  const failedRows = new Map(); // "kind|id" -> message
+  const REQUIRED = {
+    orders: [["date", "fDate"], ["poojaId", "fPooja"], ["paymentMode", "fPayment"]],
+    donations: [["date", "fDate"], ["typeId", "fType"], ["paymentMode", "fPayment"]],
+    expenses: [["date", "fDate"], ["itemId", "fItem"]],
+  };
+  function missingFields(kind, r) {
+    return (REQUIRED[kind] || []).filter(([k]) => !S(r[k]).trim()).map(([, label]) => t(label));
+  }
+  function rowDiffersFromSaved(kind, r) {
+    if (isTmp(r.id)) return true;
+    const saved = lastSaved && lastSaved[kind] && lastSaved[kind].get(String(r.id));
+    if (!saved) return true;
+    return Object.keys(r).some((k) => !SERVER_FIELDS[k] && !sameVal(r[k], saved[k]));
+  }
+  // -> {kind: "failed"|"unsaved"|"draft", msg} or null
+  function rowProblem(kind, r) {
+    const failed = failedRows.get(kind + "|" + r.id);
+    if (failed) return { kind: "failed", msg: t("failedRow").replace("{msg}", failed) };
+    if (rowDiffersFromSaved(kind, r)) return { kind: "unsaved", msg: t("unsavedRow") };
+    if (r.draft) {
+      const miss = missingFields(kind, r);
+      return { kind: "draft", msg: t("draftRow").replace("{fields}", miss.length ? miss.join(", ") : "-") };
+    }
+    return null;
+  }
+  const PROBLEM_TITLES = ["unsavedRow", "failedRow", "draftRow"];
+  function paintDraftRows() {
+    if (!state) return;
+    Object.keys(DRAFT_BODIES).forEach((kind) => {
+      const body = document.getElementById(DRAFT_BODIES[kind]);
+      if (!body) return;
+      const byId = new Map(((state && state[kind]) || []).map((r) => [String(r.id), r]));
+      let n = 0;
+      body.querySelectorAll("tr").forEach((tr) => {
+        const r = byId.get(String(tr.dataset.id));
+        const p = r ? rowProblem(kind, r) : null;
+        tr.classList.toggle("row-unsaved", !!p);
+        tr.classList.toggle("row-failed", !!p && p.kind === "failed");
+        if (p) {
+          tr.title = p.msg;
+          n += 1;
+        } else if (tr.title && PROBLEM_TITLES.some((k) => tr.title === t(k))) tr.removeAttribute("title");
+        else if (tr.hasAttribute("title") && tr.title.startsWith("NOT SAVED")) tr.removeAttribute("title");
+      });
+      const table = body.closest("table");
+      if (!table || !table.parentElement) return;
+      let note = document.getElementById("draft-note-" + kind);
+      if (!note) {
+        note = document.createElement("p");
+        note.id = "draft-note-" + kind;
+        note.className = "draft-note hidden";
+        table.parentElement.insertBefore(note, table);
+      }
+      note.textContent = n ? t("draftNote").replace("{n}", n) : "";
+      note.classList.toggle("hidden", !n);
+    });
+  }
+
+  // Selecting (focusing) a red row shows why it is red as a red message on top; leaving it restores
+  // whatever the banner showed before (a booking clash, or nothing).
+  let rowBanner = false;
+  document.addEventListener("focusin", (ev) => {
+    if (!state) return;
+    if (ev.target && ev.target.tagName === "BUTTON") return; // a banner shifting the layout would swallow the click
+    const tr = ev.target && ev.target.closest ? ev.target.closest("tr[data-id]") : null;
+    const body = tr && tr.parentElement;
+    const kind = body && Object.keys(DRAFT_BODIES).find((k) => DRAFT_BODIES[k] === body.id);
+    const r = kind && ((state[kind] || []).find((x) => String(x.id) === String(tr.dataset.id)));
+    const p = r ? rowProblem(kind, r) : null;
+    if (p) {
+      rowBanner = true;
+      showBanner(p.msg, true);
+    } else if (rowBanner) {
+      rowBanner = false;
+      const err = orderSaveError();
+      showBanner(err, !!err);
+    }
+  });
 
   function dupButton(onClick) {
     const b = document.createElement("button");
@@ -2180,6 +2307,7 @@
   }
 
   function updateScopeUI(kind, rows) {
+    setTimeout(paintOrderRows, 0);
     const id = KIND[kind].id;
     const view = scope[kind];
     document.querySelectorAll(`#${id}-switch .btn`).forEach((b) => {
@@ -3060,6 +3188,7 @@
       $("month-boxes").innerHTML = "";
       $("month-closing").innerHTML = "";
       $("month-income").innerHTML = "";
+      $("month-donations").innerHTML = "";
       $("month-expense").innerHTML = "";
       return;
     }
@@ -3069,13 +3198,8 @@
     const incRows = did && !pid ? [] : pivotRows(state.poojas || [], liveOrders().filter(inMonth), {
       idKey: "poojaId", nameKey: "poojaName", mlKey: "poojaNameMl", masterOf: poojaById, filterId: pid,
     });
-    let incTotal = incRows.reduce((a, r) => a + r[2], 0);
-    if (!pid || did) {
-      donationPivotRows(inMonth, did).forEach((r) => {
-        incRows.push(r);
-        incTotal += r[2];
-      });
-    }
+    const donRows = !pid || did ? donationPivotRows(inMonth, did, true) : [];
+    const incTotal = incRows.reduce((a, r) => a + r[2], 0) + donRows.reduce((a, r) => a + r[2], 0);
     const expRows = pivotRows(state.expenseItems || [], liveExpenses().filter(inMonth), {
       idKey: "itemId", nameKey: "itemName", mlKey: "itemNameMl", masterOf: itemById, filterId: eid,
     });
@@ -3083,6 +3207,7 @@
     setOpening($("month-boxes"), box);
     setClosing($("month-closing"), box, incTotal, expTotal);
     fillTable($("month-income"), incRows);
+    fillTable($("month-donations"), donRows);
     fillTable($("month-expense"), expRows);
   }
 
@@ -3096,13 +3221,8 @@
     const incRows = did && !pid ? [] : pivotRows(state.poojas || [], liveOrders().filter(inYear), {
       idKey: "poojaId", nameKey: "poojaName", mlKey: "poojaNameMl", masterOf: poojaById, filterId: pid,
     });
-    let incTotal = incRows.reduce((a, r) => a + r[2], 0);
-    if (!pid || did) {
-      donationPivotRows(inYear, did).forEach((r) => {
-        incRows.push(r);
-        incTotal += r[2];
-      });
-    }
+    const donRows = !pid || did ? donationPivotRows(inYear, did, true) : [];
+    const incTotal = incRows.reduce((a, r) => a + r[2], 0) + donRows.reduce((a, r) => a + r[2], 0);
     const expRows = pivotRows(state.expenseItems || [], liveExpenses().filter(inYear), {
       idKey: "itemId", nameKey: "itemName", mlKey: "itemNameMl", masterOf: itemById, filterId: eid,
     });
@@ -3110,6 +3230,7 @@
     setOpening($("year-boxes"), box);
     setClosing($("year-closing"), box, incTotal, expTotal);
     fillTable($("year-income"), incRows);
+    fillTable($("year-donations"), donRows);
     fillTable($("year-expense"), expRows);
   }
 
@@ -3293,7 +3414,9 @@
       remarks: "",
       paymentMode: "Cash",
     };
-    if (typeFilter.expenses) applyItemToRow(row0, itemById(typeFilter.expenses));
+    // the item is mandatory: the filtered item, else the first one, so the row counts from the start
+    const firstItem = typeFilter.expenses ? itemById(typeFilter.expenses) : (state.expenseItems || [])[0];
+    if (firstItem) applyItemToRow(row0, firstItem);
     state.expenses.push(row0);
     scheduleSaveNow();
     renderExpenses();
@@ -3447,7 +3570,7 @@
       if (window.pywebview && window.pywebview.api && window.pywebview.api.save_copy) {
         // App-window mode: the server already wrote the file to data/exports; ask where to save a copy.
         const saved = await window.pywebview.api.save_copy(m ? m[1] : "Temple_Export.xlsx");
-        if (saved) showBanner(t("exported"));
+        if (saved) showBanner(t("exported") + (draftSummary() ? " " + draftSummary() : ""), !!draftSummary());
         return;
       }
       const a = document.createElement("a");
@@ -3455,7 +3578,7 @@
       a.download = m ? m[1] : "Temple_Export.xlsx";
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-      showBanner(t("exported"));
+      showBanner(t("exported") + (draftSummary() ? " " + draftSummary() : ""), !!draftSummary());
     } catch (err) {
       showBanner(err.message, true);
     } finally {
@@ -3506,8 +3629,22 @@
   // Read the visible tables of a panel (pivots, masters) exactly as shown
   function domTables(panel) {
     const tables = [];
-    panel.querySelectorAll("table").forEach((tbl) => {
+    // Tables AND the opening / closing "boxes" (cash, bank, income, expenses...), in page order, so a
+    // printed pivot carries its balances exactly as shown.
+    panel.querySelectorAll(".boxes, table").forEach((tbl) => {
       if (!tbl.offsetParent) return; // hidden view
+      if (tbl.classList.contains("boxes")) {
+        const boxes = [...tbl.querySelectorAll(".box")];
+        if (!boxes.length) return;
+        const cap = /closing/i.test(tbl.id) ? t("closing") : t("opening");
+        const heads = boxes.map((b) => (b.querySelector("h4") || b).textContent.trim());
+        const vals = boxes.map((b) => {
+          const v = ((b.querySelector(".n") || {}).textContent || "").replace(/,/g, "").trim();
+          return v !== "" && !isNaN(Number(v)) ? Number(v) : v;
+        });
+        tables.push({ caption: cap, headers: heads, rows: [vals], numCols: heads.map((_, j) => j) });
+        return;
+      }
       const headers = [...tbl.querySelectorAll("thead th")].map((th) => th.textContent.trim());
       const cellText = (td) => {
         const f = td.querySelector("input,select,textarea");
@@ -3521,8 +3658,12 @@
       const num = (v) => /^-?[\d,]+(\.\d+)?$/.test(v) && v.replace(/,/g, "") === String(Number(v.replace(/,/g, "")));
       const rows = body.map((r) => keep.map((i) => { const v = r[i] || ""; return num(v) ? Number(v.replace(/,/g, "")) : v; }));
       let cap = "";
-      const h3 = tbl.closest("div,section") && tbl.closest("div,section").previousElementSibling;
-      if (h3 && /^H[2-4]$/.test(h3.tagName)) cap = h3.textContent.replace(/\s+/g, " ").trim();
+      const heading = (el) => (el && /^H[2-4]$/.test(el.tagName) ? el.textContent.replace(/\s+/g, " ").trim() : "");
+      cap = heading(tbl.previousElementSibling);
+      if (!cap) {
+        const wrap = tbl.closest("div,section");
+        cap = heading(wrap && wrap.previousElementSibling);
+      }
       const numCols = keep.map((_, j) => j).filter((j) => rows.length && rows.every((r) => r[j] === "" || typeof r[j] === "number"));
       tables.push({ caption: cap, headers: keep.map((i) => headers[i] || ""), rows, numCols });
     });
@@ -3565,7 +3706,7 @@
       const fname = m ? m[1] : "Temple_Print.xlsx";
       if (window.pywebview && window.pywebview.api && window.pywebview.api.save_copy) {
         const saved = await window.pywebview.api.save_copy(fname);
-        if (saved) showBanner(t("printed"));
+        if (saved) showBanner(t("printed") + (draftSummary() ? " " + draftSummary() : ""), !!draftSummary());
         return;
       }
       const a = document.createElement("a");
@@ -3573,7 +3714,7 @@
       a.download = fname;
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-      showBanner(t("printed"));
+      showBanner(t("printed") + (draftSummary() ? " " + draftSummary() : ""), !!draftSummary());
     } catch (err) {
       showBanner(err.message, true);
     } finally {

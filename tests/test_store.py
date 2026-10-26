@@ -276,6 +276,17 @@ def test_empty_drafts_are_deleted_at_startup(store_env):
     assert set(app.DRAFTS["orders"]) == {r["ids"]["k"]} and app.DRAFTS["expenses"] == {}
 
 
+def test_expense_counts_with_date_and_item_and_old_drafts_are_promoted(store_env):
+    app, st = opened(store_env, 0)
+    r = st.apply_ops([{"op": "insert", "kind": "expenses", "tmp": "x", "row": {"date": "2026-07-01", "itemId": "7", "amount": 5}}])
+    xid = r["ids"]["x"]
+    assert xid not in app.DRAFTS["expenses"], "date + item is enough, person/remarks come by updates"
+    st.conn.execute("UPDATE expenses SET draft=1 WHERE id=?", (int(xid),))      # a row held back by the old rule
+    st.conn.commit()
+    st.load_state(purge_empty_drafts=True)
+    assert xid not in app.DRAFTS["expenses"] and any(e["id"] == xid for e in app.STATE["expenses"])
+
+
 # ---- apply to existing --------------------------------------------------------
 
 def test_apply_dry_run_range_overridden_and_commit(store_env):
