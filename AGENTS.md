@@ -218,7 +218,7 @@ When bumping a release:
 - `app_dir()`: inside `.app/Contents/MacOS/` return the folder that **contains** the `.app`.
 - Set `NSSupportsAutomaticTermination` and `NSSupportsSuddenTermination` to false. On Mac, open **Google Chrome** when it is installed.
 
-**CI rule: Actions build from release branches/tags only, never from `main`.** This repo is private, so every build spends the account's Actions minutes (Windows counts 2x, macOS 10x). `build-windows.yml` triggers on `release/**` branch pushes, `release.yml` on `release/*` tags, `tests.yml` on `release/**` branches and PRs into them, and every job in both carries an `if: startsWith(github.ref, ...)` guard so a manual dispatch from another branch does nothing. A new workflow must follow the same rule.
+**CI rule: Actions build from release branches/tags only, never from `main`.** This repo is private, so every build spends the account's Actions minutes (Windows counts 2x, macOS 10x). `build-windows.yml` triggers on `release/**` branch pushes, `release.yml` on `release/*` tags, `tests.yml` on `release/**` branches and PRs into them, and every job in both carries an `if: startsWith(github.ref, ...)` guard so a manual dispatch from another branch does nothing. A new workflow must follow the same rule. `tests/test_ci_guard.py` enforces it: it fails if any workflow can trigger outside `release/**` branches or `release/*` tags (or on a schedule), or if any job lacks the `if:` guard. Run it before pushing any change under `.github/`.
 
 Two GitHub Actions (do not merge them):
 
