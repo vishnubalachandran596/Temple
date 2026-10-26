@@ -205,12 +205,15 @@ def t_expense_donation(page):
     # person + remarks complete the draft
     texts = row.locator("input:not([type]), input[type=text]:not([role=combobox])")
     check(server_state()["expenses"][0]["draft"] is True, "still a draft")
+    check("row-unsaved" in (row.get_attribute("class") or ""), "incomplete expense is red")
+    check("person" in (row.get_attribute("title") or "") and "remarks" in (row.get_attribute("title") or ""), "says what is missing: " + str(row.get_attribute("title")))
     row.locator("input[data-person]").fill("Ravi")
     row.locator("input[data-person]").dispatch_event("change")
     rem = row.locator("td").nth(4).locator("input")
     rem.fill("bought")
     rem.dispatch_event("change")
     wait_for(lambda: server_state()["expenses"][0]["draft"] is False, msg="expense complete")
+    wait_for(lambda: "row-unsaved" not in (row.get_attribute("class") or ""), msg="complete saved expense is no longer red")
     # donation
     tab(page, "donations")
     page.click("#add-donation")
@@ -302,6 +305,11 @@ def t_error_retry(page):
     wait_for(lambda: "Rejected by test" in page.inner_text("#banner") and not page.locator("#banner").get_attribute("class").count("hidden"), msg="error banner")
     check(server_state()["orders"][0]["name"] == "", "nothing applied")
     check("Not saved" in page.inner_text("#save-status"), "not-saved chip")
+    wait_for(lambda: "row-failed" in (row.get_attribute("class") or ""), msg="failed row is red")
+    check("NOT SAVED" in (row.get_attribute("title") or ""), "failed row says why: " + str(row.get_attribute("title")))
+    tab(page, "expenses")
+    tab(page, "orders")
+    check("row-unsaved" in (page.locator("#order-body tr").first.get_attribute("class") or ""), "still red after tab switch")
     # next edit re-sends the pending ops (both the failed and the new change)
     r2 = row.locator("input[type=text]:not([role=combobox])").last
     ref = row.locator("td").nth(7).locator("input")

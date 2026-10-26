@@ -168,8 +168,11 @@
       general: "General",
       noMatches: "No matches",
       noRows: "No rows",
-      draftRow: "Incomplete: not counted in totals, pivots, export or print. Fill in the missing fields.",
-      draftNote: "{n} incomplete row(s) here are not counted in totals, pivots, export or print (they are highlighted). Fill in the missing fields.",
+      draftRow: "Not counted yet (missing: {fields}). It is kept, but left out of totals, pivots, export and print until you fill these in.",
+      unsavedRow: "Not saved yet. It is on screen only and will be saved in a moment.",
+      failedRow: "NOT SAVED: {msg}. It is on screen only; it will be retried, or fix the problem.",
+      draftNote: "{n} row(s) here are shown in red: not saved yet, failed to save, or incomplete (left out of totals, pivots, export and print). Hover a red row to see why.",
+      fDate: "date", fPooja: "pooja", fType: "donation type", fItem: "expense item", fPerson: "person", fRemarks: "remarks", fPayment: "payment mode",
       draftSkipped: "{n} incomplete row(s) were left out.",
       opening: "Opening",
       closing: "Closing",
@@ -330,8 +333,11 @@
       general: "ജനറൽ",
       noMatches: "ഒന്നും കണ്ടില്ല",
       noRows: "ഒന്നുമില്ല",
-      draftRow: "അപൂർണ്ണം: മൊത്തം, പിവറ്റ്, എക്സ്പോർട്ട്, പ്രിന്റ് എന്നിവയിൽ ഉൾപ്പെടുത്തിയിട്ടില്ല. വിട്ടുപോയ കോളങ്ങൾ പൂരിപ്പിക്കുക.",
-      draftNote: "{n} അപൂർണ്ണ വരി(കൾ) മൊത്തം, പിവറ്റ്, എക്സ്പോർട്ട്, പ്രിന്റ് എന്നിവയിൽ ഉൾപ്പെടുത്തിയിട്ടില്ല (അവ ഹൈലൈറ്റ് ചെയ്തിരിക്കുന്നു). വിട്ടുപോയ കോളങ്ങൾ പൂരിപ്പിക്കുക.",
+      draftRow: "ഇതുവരെ കണക്കിൽ ഇല്ല (വിട്ടുപോയത്: {fields}). വരി സൂക്ഷിച്ചിട്ടുണ്ട്, എന്നാൽ ഇവ പൂരിപ്പിക്കുന്നതുവരെ മൊത്തം, പിവറ്റ്, എക്സ്പോർട്ട്, പ്രിന്റ് എന്നിവയിൽ ഉൾപ്പെടില്ല.",
+      unsavedRow: "ഇതുവരെ സേവ് ചെയ്തിട്ടില്ല. ഇത് സ്ക്രീനിൽ മാത്രമാണ്, ഉടൻ സേവ് ചെയ്യും.",
+      failedRow: "സേവ് ആയില്ല: {msg}. ഇത് സ്ക്രീനിൽ മാത്രമാണ്; വീണ്ടും ശ്രമിക്കും, അല്ലെങ്കിൽ പ്രശ്നം പരിഹരിക്കുക.",
+      draftNote: "ഇവിടെ {n} വരി(കൾ) ചുവപ്പിൽ കാണിക്കുന്നു: ഇതുവരെ സേവ് ചെയ്തിട്ടില്ല, സേവ് പരാജയപ്പെട്ടു, അല്ലെങ്കിൽ അപൂർണ്ണം (മൊത്തം, പിവറ്റ്, എക്സ്പോർട്ട്, പ്രിന്റ് എന്നിവയിൽ ഇല്ല). കാരണം കാണാൻ ചുവന്ന വരിയിൽ മൗസ് വയ്ക്കുക.",
+      fDate: "തീയതി", fPooja: "പൂജ", fType: "സംഭാവന തരം", fItem: "ചെലവ് ഇനം", fPerson: "വ്യക്തി", fRemarks: "കുറിപ്പ്", fPayment: "പേയ്മെന്റ് രീതി",
       draftSkipped: "{n} അപൂർണ്ണ വരി(കൾ) ഒഴിവാക്കി.",
       opening: "തുടക്കം",
       closing: "അവസാനം",
@@ -1543,6 +1549,9 @@
       body: JSON.stringify({ ops: batch.ops }),
     });
     const ids = data.ids || {};
+    batch.info.forEach((it) => {
+      if (it.row) failedRows.delete(it.kind + "|" + it.row.id);
+    });
     const sentByRow = {};
     const sentKey = (kind, id) => kind + "|" + id;
     batch.info.forEach((it) => {
@@ -1593,12 +1602,25 @@
     return data;
   }
 
+  // Mark the rows of a failed request so they stay red until they really are saved. A refused op
+  // (400 with its index) marks just that row; any other failure marks every row of the request.
+  function markFailed(batch, err) {
+    if (!batch) return;
+    const hit = err.opIndex != null && batch.info[err.opIndex] ? [batch.info[err.opIndex]] : batch.info;
+    hit.forEach((it) => {
+      if (it.row && it.kind && (it.type === "insert" || it.type === "update")) {
+        failedRows.set(it.kind + "|" + it.row.id, err.message || "error");
+      }
+    });
+  }
+
   async function runSave() {
     if (!state || blocked) return false;
     const seq = editSeq;
+    let batch = null;
     try {
       for (let round = 0; round < 50; round += 1) {
-        const batch = buildBatch();
+        batch = buildBatch();
         if (batch.ops.length) {
           const data = await sendBatch(batch);
           if (data && data.masters) {
@@ -1613,6 +1635,7 @@
       if (err.upgrading) return false;
       showBanner(err.message, true);
       setSaveChip("error");
+      markFailed(batch, err);
       paintOrderRows();
       // a lost connection or a server hiccup is retried; a refused edit waits for the next edit
       if (!err.status || err.status >= 500) {
@@ -1998,18 +2021,54 @@
     const n = Object.keys(DRAFT_BODIES).reduce((a, k) => a + draftCount(k), 0);
     return n ? t("draftSkipped").replace("{n}", n) : "";
   }
+  // Per-row state, always visible in the row itself (red + hover text), whatever tab or view is shown:
+  //  - FAILED   the server refused / could not be reached for this row's edit
+  //  - UNSAVED  the row differs from what the server holds (new row, or edited since the last save)
+  //  - DRAFT    stored, but incomplete, so left out of totals / pivots / export / print
+  const failedRows = new Map(); // "kind|id" -> message
+  const REQUIRED = {
+    orders: [["date", "fDate"], ["poojaId", "fPooja"], ["paymentMode", "fPayment"]],
+    donations: [["date", "fDate"], ["typeId", "fType"], ["paymentMode", "fPayment"]],
+    expenses: [["date", "fDate"], ["itemId", "fItem"], ["person", "fPerson"], ["remarks", "fRemarks"]],
+  };
+  function missingFields(kind, r) {
+    return (REQUIRED[kind] || []).filter(([k]) => !S(r[k]).trim()).map(([, label]) => t(label));
+  }
+  function rowDiffersFromSaved(kind, r) {
+    if (isTmp(r.id)) return true;
+    const saved = lastSaved && lastSaved[kind] && lastSaved[kind].get(String(r.id));
+    if (!saved) return true;
+    return Object.keys(r).some((k) => !SERVER_FIELDS[k] && !sameVal(r[k], saved[k]));
+  }
+  // -> {kind: "failed"|"unsaved"|"draft", msg} or null
+  function rowProblem(kind, r) {
+    const failed = failedRows.get(kind + "|" + r.id);
+    if (failed) return { kind: "failed", msg: t("failedRow").replace("{msg}", failed) };
+    if (rowDiffersFromSaved(kind, r)) return { kind: "unsaved", msg: t("unsavedRow") };
+    if (r.draft) {
+      const miss = missingFields(kind, r);
+      return { kind: "draft", msg: t("draftRow").replace("{fields}", miss.length ? miss.join(", ") : "-") };
+    }
+    return null;
+  }
+  const PROBLEM_TITLES = ["unsavedRow", "failedRow", "draftRow"];
   function paintDraftRows() {
     if (!state) return;
     Object.keys(DRAFT_BODIES).forEach((kind) => {
       const body = document.getElementById(DRAFT_BODIES[kind]);
       if (!body) return;
       const byId = new Map(((state && state[kind]) || []).map((r) => [String(r.id), r]));
+      let n = 0;
       body.querySelectorAll("tr").forEach((tr) => {
         const r = byId.get(String(tr.dataset.id));
-        const d = !!(r && r.draft);
-        tr.classList.toggle("row-draft", d);
-        if (d) tr.title = t("draftRow");
-        else if (tr.title === t("draftRow")) tr.removeAttribute("title");
+        const p = r ? rowProblem(kind, r) : null;
+        tr.classList.toggle("row-unsaved", !!p);
+        tr.classList.toggle("row-failed", !!p && p.kind === "failed");
+        if (p) {
+          tr.title = p.msg;
+          n += 1;
+        } else if (tr.title && PROBLEM_TITLES.some((k) => tr.title === t(k))) tr.removeAttribute("title");
+        else if (tr.hasAttribute("title") && tr.title.startsWith("NOT SAVED")) tr.removeAttribute("title");
       });
       const table = body.closest("table");
       if (!table || !table.parentElement) return;
@@ -2020,7 +2079,6 @@
         note.className = "draft-note hidden";
         table.parentElement.insertBefore(note, table);
       }
-      const n = draftCount(kind);
       note.textContent = n ? t("draftNote").replace("{n}", n) : "";
       note.classList.toggle("hidden", !n);
     });
@@ -2225,6 +2283,7 @@
   }
 
   function updateScopeUI(kind, rows) {
+    setTimeout(paintOrderRows, 0);
     const id = KIND[kind].id;
     const view = scope[kind];
     document.querySelectorAll(`#${id}-switch .btn`).forEach((b) => {
