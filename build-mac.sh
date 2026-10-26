@@ -20,6 +20,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 
 # onedir .app is reliable on macOS; onefile+windowed often exits immediately.
+python scripts/version.py stamp   # version comes from the release/X.Y.Z branch name
 pyinstaller --noconfirm --clean TempleAccounts.spec
 
 APP="dist/TempleAccounts.app"
@@ -31,7 +32,7 @@ fi
 
 # Windowless server apps get quit by macOS unless these are false.
 PLIST="$APP/Contents/Info.plist"
-VER="$(tr -d '[:space:]' < VERSION)"
+VER="$(python scripts/version.py)"
 /usr/libexec/PlistBuddy -c "Delete :NSSupportsAutomaticTermination" "$PLIST" 2>/dev/null || true
 /usr/libexec/PlistBuddy -c "Add :NSSupportsAutomaticTermination bool false" "$PLIST"
 /usr/libexec/PlistBuddy -c "Delete :NSSupportsSuddenTermination" "$PLIST" 2>/dev/null || true

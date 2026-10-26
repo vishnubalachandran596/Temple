@@ -28,7 +28,8 @@ else
 fi
 
 pip install -r requirements.txt
-python scripts/make_version_info.py VERSION version_info.txt
+python scripts/version.py stamp   # version comes from the release/X.Y.Z branch name
+python scripts/make_version_info.py version_info.txt
 # onedir (not onefile): onefile unpacks itself to a temp folder at every start, which antivirus engines flag.
 pyinstaller --noconfirm --clean --onedir --noconsole --name TempleAccounts \
   --version-file version_info.txt \

@@ -3,14 +3,15 @@
 # Usage: packaging/linux/build-deb.sh [output dir]   Needs dpkg-deb; Pillow only for the icon (optional).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-VER="$(tr -d '[:space:]' < VERSION)"
+python3 scripts/version.py stamp >/dev/null
+VER="$(python3 scripts/version.py)"
 OUT="${1:-dist}"
 ROOT="$(mktemp -d)"
 PKG="$ROOT/temple-accounts"
 mkdir -p "$PKG/DEBIAN" "$PKG/usr/lib/temple-accounts" "$PKG/usr/bin" "$PKG/usr/share/applications" \
          "$PKG/usr/share/icons/hicolor/256x256/apps" "$OUT"
 
-cp app.py VERSION "$PKG/usr/lib/temple-accounts/"
+cp app.py app_version.py "$PKG/usr/lib/temple-accounts/"
 cp -r web config "$PKG/usr/lib/temple-accounts/"
 # Bundle a modern pywebview (pure Python) so old distros with an ancient python3-webview still work.
 # It only needs the system GTK3 + WebKit2GTK libraries (python3-gi), which every supported distro has.

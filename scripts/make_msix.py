@@ -7,7 +7,9 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parent.parent
 src, out = Path(sys.argv[1]), Path(sys.argv[2])
-ver = (root / "VERSION").read_text(encoding="utf-8").strip() or "1.0.0"
+sys.path.insert(0, str(root / "scripts"))
+import version
+ver = version.current()
 parts = (ver.split(".") + ["0", "0", "0"])[:3]
 msix_ver = ".".join(str(int(p)) if p.isdigit() else "0" for p in parts) + ".0"
 vals = {

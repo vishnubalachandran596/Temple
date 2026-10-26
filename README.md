@@ -60,7 +60,7 @@ Licensing is offline. The key is signed on the website (Ed25519); the app holds 
 
 Each push to `main` rebuilds **latest** (`TempleAccounts-windows.zip` / `TempleAccounts.app.zip`).
 
-Tag `release/x.y.z` (must match `VERSION`) runs a **separate** workflow and publishes versioned files (`TempleAccounts-1.0.0-windows.zip` / `TempleAccounts-1.0.0.app.zip`).
+Tag `release/x.y.z` (the tag name is the version; there is no VERSION file) runs a **separate** workflow and publishes versioned files (`TempleAccounts-1.0.0-windows.zip` / `TempleAccounts-1.0.0.app.zip`).
 
 Local Windows (Git Bash): `./build.sh`  
 Local Mac: `./build-mac.sh` (writes `dist/TempleAccounts.app`)

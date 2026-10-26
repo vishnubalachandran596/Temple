@@ -4,7 +4,7 @@ globs:
   - build.sh
   - build-mac.sh
   - TempleAccounts.spec
-  - VERSION
+  - scripts/version.py
   - .github/workflows/**
 alwaysApply: false
 ---
@@ -17,4 +17,4 @@ Details: **AGENTS.md** → “Packaging and releases”.
 - Frozen Mac: `configure_stdio()` before any print. `app_dir()` is the folder **containing** the `.app`. `NSSupportsAutomaticTermination` / `SuddenTermination` false. Open Chrome when installed.
 - Push to a `release/**` branch (never `main`) → **Build apps** → `latest` (`TempleAccounts.exe`, `TempleAccounts.app.zip`).
 - CI rule: Actions (build, release, tests) run from `release/**` branches and `release/*` tags only; every job has an `if: startsWith(github.ref, ...)` guard. Private repo, so builds cost minutes (Windows 2x, macOS 10x).
-- Tag `release/x.y.z` matching `VERSION` → **Release versioned apps** → `TempleAccounts-x.y.z.exe` and `TempleAccounts-x.y.z.app.zip`. Do not fold this into the latest workflow.
+- Tag `release/x.y.z` (the tag name is the version) → **Release versioned apps** → `TempleAccounts-x.y.z.exe` and `TempleAccounts-x.y.z.app.zip`. Do not fold this into the latest workflow.

@@ -2,7 +2,11 @@
 
 from pathlib import Path
 
-APP_VERSION = Path("VERSION").read_text(encoding="utf-8").strip() or "1.0.0"
+import re
+_m = re.search(r'VERSION = "([^"]+)"', Path("app_version.py").read_text(encoding="utf-8"))
+if not _m:
+    raise SystemExit("app_version.py missing: run `python scripts/version.py stamp` on a release/X.Y.Z branch first")
+APP_VERSION = _m.group(1)
 
 a = Analysis(
     ['app.py'],

@@ -35,7 +35,8 @@ jobs:
           # Compile PyInstaller's bootloader here (MSVC is on the runner): the prebuilt one is what antivirus engines flag.
           .\.venv\Scripts\pip install --no-binary pyinstaller "pyinstaller==6.14.2"
           if ($LASTEXITCODE -ne 0) { .\.venv\Scripts\pip install "pyinstaller==6.14.2" }
-          .\.venv\Scripts\python scripts/make_version_info.py VERSION version_info.txt
+          .\.venv\Scripts\python scripts/version.py stamp   # version = branch name release/X.Y.Z
+          .\.venv\Scripts\python scripts/make_version_info.py version_info.txt
           .\.venv\Scripts\pyinstaller --noconfirm --clean --onedir --noconsole --name TempleAccounts --version-file version_info.txt --hidden-import openpyxl.cell._writer --add-data "web;web" --add-data "config;config" app.py
           if (-not (Test-Path dist\TempleAccounts\TempleAccounts.exe)) { throw "exe was not built" }
           Compress-Archive -Path dist\TempleAccounts -DestinationPath dist\TempleAccounts-windows.zip -Force
@@ -67,7 +68,7 @@ jobs:
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; }
           if (-not (Test-Path $iscc)) { throw "Inno Setup not found" }
-          $ver = (Get-Content VERSION).Trim()
+          $ver = (.\.venv\Scripts\python scripts/version.py).Trim()
           & $iscc "/DAppVersion=$ver" "/DSourceDir=$PWD\dist\TempleAccounts" "/DOutName=TempleAccounts-Setup" packaging\windows\TempleAccounts.iss
           if (-not (Test-Path "dist\TempleAccounts-Setup.exe")) { throw "installer not built" }
       - uses: actions/upload-artifact@v4

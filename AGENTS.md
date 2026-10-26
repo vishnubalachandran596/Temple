@@ -50,7 +50,7 @@ state.json  operating.xlsx  license.json
 | `config/licence_keys.json` | Public Ed25519 key(s) for licence verification (no secrets). Bundled into builds |
 | `tests/` | pytest suite for licensing (`test_licence.py`, `licence_helpers.py`) |
 | `web/` | UI (served as static files) |
-| `VERSION` | App version string (`1.0.0`). Source of truth for keys, UI, Mac plist, GHA |
+| `scripts/version.py` | Reads the app version from the release branch/tag name (`release/1.2.0` gives `1.2.0`) and writes the git-ignored `app_version.py` at build time. There is no VERSION file in the repo |
 | `packaging/linux/build-deb.sh` | Builds the Linux `.deb` (source + launcher, uses the distro's Python; no PyInstaller) |
 | `build.sh` | Local Windows build (folder `dist/TempleAccounts/`) |
 | `build-mac.sh` | Local Mac `.app` (`TempleAccounts.app`) |
@@ -159,9 +159,9 @@ The app verifies a signed licence key fully offline (`verify_licence()` in `app.
 
 When bumping a release:
 
-1. Change `VERSION` and the `APP_VERSION = "..."` string in `app.py` so they match (e.g. `1.1.0`).
-2. Commit on `main`, then push that commit to a **release branch** (`git push origin main:release/1.1`; use a name that is not the tag name) — this ships unversioned `latest`: `TempleAccounts-windows.zip` + `TempleAccounts.app.zip`. Pushing `main` alone builds nothing.
-3. Tag `release/1.1.0` (**must match `VERSION`**) and push the tag (ships `TempleAccounts-1.1.0-windows.zip` + `TempleAccounts-1.1.0.app.zip`). Re-releasing an existing tag means force-moving it; the repo's push policy may refuse that, in which case delete the tag on GitHub first.
+1. Nothing to edit: the version is read from the branch/tag name at build time (`scripts/version.py`); `app.py` reports `dev` when run from source. Never add a VERSION file or an `APP_VERSION = "1.x.y"` literal back.
+2. Commit on `main`, then push that commit to a **release branch named `release/X.Y.Z` plus an optional suffix** (`git push origin main:release/1.1.0-latest`; the suffix keeps it from sharing the tag's name). The version inside the app is the `X.Y.Z` part. A branch that does not start `release/X.Y.Z` fails the build on purpose — this ships unversioned `latest`: `TempleAccounts-windows.zip` + `TempleAccounts.app.zip`. Pushing `main` alone builds nothing.
+3. Tag `release/1.1.0` (exactly `release/X.Y.Z`, no suffix; the tag name is the version) and push the tag (ships `TempleAccounts-1.1.0-windows.zip` + `TempleAccounts-1.1.0.app.zip`). Re-releasing an existing tag means force-moving it; the repo's push policy may refuse that, in which case delete the tag on GitHub first.
 4. Only a change of the **major** number invalidates existing keys.
 
 ---
@@ -212,7 +212,7 @@ When bumping a release:
 
 ## Packaging and releases
 
-- **Windows:** PyInstaller `--onedir --noconsole` with `--version-file` (from `scripts/make_version_info.py`), shipped as a zip of the folder (`TempleAccounts-windows.zip`). CI compiles PyInstaller's bootloader from source (the prebuilt one is what antivirus engines flag). **Never onefile and never UPX** (both trigger Defender false positives). `--add-data "web;web" --add-data "config;config"`. CI runs `python -m pytest tests -q` first. App version is the `APP_VERSION` string in `app.py` (keep identical to `VERSION`). Do not pass `--name` with dots (`1.0.0`); build `TempleAccounts.exe` then rename for a versioned release.
+- **Windows:** PyInstaller `--onedir --noconsole` with `--version-file` (from `scripts/make_version_info.py`), shipped as a zip of the folder (`TempleAccounts-windows.zip`). CI compiles PyInstaller's bootloader from source (the prebuilt one is what antivirus engines flag). **Never onefile and never UPX** (both trigger Defender false positives). `--add-data "web;web" --add-data "config;config"`. CI runs `python -m pytest tests -q` first. App version is read from the release branch/tag name by `scripts/version.py` (stamped into `app_version.py`, which `app.py` imports; `dev` from source). Do not pass `--name` with dots (`1.0.0`); build `TempleAccounts.exe` then rename for a versioned release.
 - **Mac:** `--onedir --windowed` `.app`. **Never** onefile+windowed (exits immediately). Ad-hoc `codesign --sign -` only — there is **no Apple Developer account**. Local ship is the `.app` only (no zip, no helper `.command`). First launch may need right-click → Open because of Gatekeeper.
 - Frozen Mac `print()` crashes if stdout is None — `configure_stdio()` must run before any print, logging to `temple.log` beside the app.
 - `app_dir()`: inside `.app/Contents/MacOS/` return the folder that **contains** the `.app`.
@@ -225,7 +225,7 @@ Two GitHub Actions (do not merge them):
 | Trigger | Workflow | Artifacts |
 |---------|----------|-----------|
 | Push to a `release/**` branch | **Build apps** (`build-windows.yml`) | `TempleAccounts-windows.zip`, `TempleAccounts.app.zip` on tag `latest` |
-| Tag `release/x.y.z` matching `VERSION` | **Release versioned apps** (`release.yml`) | `TempleAccounts-x.y.z-windows.zip`, `TempleAccounts-x.y.z.app.zip` |
+| Tag `release/x.y.z` (the tag name is the version) | **Release versioned apps** (`release.yml`) | `TempleAccounts-x.y.z-windows.zip`, `TempleAccounts-x.y.z.app.zip` |
 
 GitHub Releases can only attach files, so the Mac job zips the `.app` with `ditto -c -k --keepParent` (do not upload a raw `.app` folder as an artifact). Local Mac build must not zip. The download is a zip that contains the `.app`.
 

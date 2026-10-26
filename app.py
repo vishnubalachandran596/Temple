@@ -35,7 +35,10 @@ PORT = int(os.environ.get("TEMPLE_PORT") or 8765)  # TEMPLE_PORT: tests only
 URL = f"http://{HOST}:{PORT}"
 
 
-APP_VERSION = "1.2.0"  # keep identical to the VERSION file
+try:  # written at build time from the release branch/tag name (scripts/version.py); not in git
+    from app_version import VERSION as APP_VERSION
+except ImportError:
+    APP_VERSION = "dev"
 
 MAROON = "7B1E1E"
 GOLD = "F4E1B5"
