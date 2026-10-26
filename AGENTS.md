@@ -55,7 +55,7 @@ state.json  operating.xlsx  license.json
 | `build.sh` | Local Windows build (folder `dist/TempleAccounts/`) |
 | `build-mac.sh` | Local Mac `.app` (`TempleAccounts.app`) |
 | `TempleAccounts.spec` | Mac onedir bundle |
-| `.github/workflows/build-windows.yml` | Job **Build apps** — push `main` → tag `latest` |
+| `.github/workflows/build-windows.yml` | Job **Build apps** — push to a `release/**` branch → tag `latest` (never `main`) |
 | `.github/workflows/release.yml` | Job **Release versioned apps** — tag `release/x.y.z` |
 
 **Stack:** one Python file + vanilla web. Python **stdlib HTTP**. Dependencies (`requirements.txt`): `openpyxl` (reading workbooks), `cryptography` (licence signature check), `pywebview` (native window, Windows/Mac only), `pyinstaller` (builds). Excel is **written** by the app's own raw-XML writer, not openpyxl.
@@ -160,7 +160,7 @@ The app verifies a signed licence key fully offline (`verify_licence()` in `app.
 When bumping a release:
 
 1. Change `VERSION` and the `APP_VERSION = "..."` string in `app.py` so they match (e.g. `1.1.0`).
-2. Commit, push `main` (ships unversioned `latest`: `TempleAccounts-windows.zip` + `TempleAccounts.app.zip`).
+2. Commit on `main`, then push that commit to a **release branch** (`git push origin main:release/1.1`; use a name that is not the tag name) — this ships unversioned `latest`: `TempleAccounts-windows.zip` + `TempleAccounts.app.zip`. Pushing `main` alone builds nothing.
 3. Tag `release/1.1.0` (**must match `VERSION`**) and push the tag (ships `TempleAccounts-1.1.0-windows.zip` + `TempleAccounts-1.1.0.app.zip`). Re-releasing an existing tag means force-moving it; the repo's push policy may refuse that, in which case delete the tag on GitHub first.
 4. Only a change of the **major** number invalidates existing keys.
 
@@ -217,11 +217,13 @@ When bumping a release:
 - `app_dir()`: inside `.app/Contents/MacOS/` return the folder that **contains** the `.app`.
 - Set `NSSupportsAutomaticTermination` and `NSSupportsSuddenTermination` to false. On Mac, open **Google Chrome** when it is installed.
 
+**CI rule: Actions build from release branches/tags only, never from `main`.** This repo is private, so every build spends the account's Actions minutes (Windows counts 2x, macOS 10x). `build-windows.yml` triggers on `release/**` branch pushes, `release.yml` on `release/*` tags, and every job in both carries an `if: startsWith(github.ref, ...)` guard so a manual dispatch from another branch does nothing. A new workflow must follow the same rule.
+
 Two GitHub Actions (do not merge them):
 
 | Trigger | Workflow | Artifacts |
 |---------|----------|-----------|
-| Push `main` | **Build apps** (`build-windows.yml`) | `TempleAccounts-windows.zip`, `TempleAccounts.app.zip` on tag `latest` |
+| Push to a `release/**` branch | **Build apps** (`build-windows.yml`) | `TempleAccounts-windows.zip`, `TempleAccounts.app.zip` on tag `latest` |
 | Tag `release/x.y.z` matching `VERSION` | **Release versioned apps** (`release.yml`) | `TempleAccounts-x.y.z-windows.zip`, `TempleAccounts-x.y.z.app.zip` |
 
 GitHub Releases can only attach files, so the Mac job zips the `.app` with `ditto -c -k --keepParent` (do not upload a raw `.app` folder as an artifact). Local Mac build must not zip. The download is a zip that contains the `.app`.

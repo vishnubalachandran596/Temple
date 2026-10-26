@@ -1,15 +1,24 @@
 name: Build apps
 
+# CI rule (AGENTS.md "Packaging and releases"): this repo is private, and a full
+# build (Windows 2x + macOS 10x minutes) is expensive. It runs only from
+# `release/**` branches, never from `main`, PRs or other branches; every job
+# is guarded the same way so a manual dispatch elsewhere does nothing.
 on:
   push:
-    branches: [main]
+    branches: ["release/**"]
   workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write
 
 jobs:
   windows:
+    if: startsWith(github.ref, 'refs/heads/release/')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -68,6 +77,7 @@ jobs:
           if-no-files-found: error
 
   macos:
+    if: startsWith(github.ref, 'refs/heads/release/')
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -91,6 +101,7 @@ jobs:
           if-no-files-found: error
 
   linux:
+    if: startsWith(github.ref, 'refs/heads/release/')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -107,6 +118,7 @@ jobs:
           if-no-files-found: error
 
   release:
+    if: startsWith(github.ref, 'refs/heads/release/')
     needs: [windows, macos, linux]
     runs-on: ubuntu-latest
     steps:
