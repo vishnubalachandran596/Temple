@@ -1,0 +1,35 @@
+---
+description: Code Mode — compose dependent MCP and tool calls in one program and return only the final value. Read the code-mode skill when building a Cloudflare agent.
+alwaysApply: true
+---
+
+# Code Mode
+
+LLMs write code more reliably than they emit tool-call tokens. Present tools as a typed API, write one program, and return only the final value. Code Mode changes how results move. It does not change what the agent is allowed to do.
+
+Full text: `.cursor/skills/code-mode/SKILL.md`. The same skill is in the personal Agent Store. Read it when building an agent with `@cloudflare/codemode`.
+
+## Pick the pattern
+
+Use one direct tool call when the task is a single known operation and the result is small.
+
+Use Code Mode when the task needs any of these:
+
+- two or more dependent calls
+- a loop, branch, or filter over tool results
+- a catalog large enough that loading every schema would dominate the prompt
+- joining, aggregating, or shaping results before the answer
+
+A chain of tool calls whose only job is to copy a field from one result into the next call is the failure this rule exists to prevent.
+
+## While using tools in Cursor
+
+The Cursor harness is the supervisor. MCP tools are not importable from a shell script. Apply the pattern inside the agent loop.
+
+1. Discover narrowly. Inspect one namespace or one tool schema before calling it. Do not load every namespace.
+2. Send independent calls in one turn. Wait only when a later call needs an earlier result.
+3. Keep intermediate payloads out of the next turn. When a result is large, run a short program that extracts the fields the next step needs, and pass only those fields on.
+4. Return the value the user asked for. Do not narrate rows the program already discarded.
+5. Read credentials from the environment the host already has. Never print a key, token, or connection string, and never write one into code, docs, or a commit.
+
+Do not add a Workers runtime to an existing app just to follow this rule. Use the loop above unless the user is building an agent.
