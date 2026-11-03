@@ -59,6 +59,32 @@ NAKSHATHRAS = [
 PAYMENT_MODES = ["Cash", "Bank", "UPI", "Cheque"]
 FREQUENCIES = ["one", "day", "month", "year", "duration"]
 
+# --- Dynamic pages / accounts model ------------------------------------------
+# These sit on top of the fixed poojas/orders/expenseItems/expenses/donationTypes/
+# donations tables. Builtin pages wrap those arrays; custom pages keep their rows
+# in state["rows"][pageId] (persisted as a JSON blob in the settings table).
+ACC_CASH = "cash"
+ACC_BANK = "bank"
+PAGE_POOJAS = "poojas"
+PAGE_EXPENSE_ITEMS = "expenseItems"
+PAGE_DONATION_TYPES = "donationTypes"
+PAGE_ORDERS = "orders"
+PAGE_DONATIONS = "donations"
+PAGE_EXPENSES = "expenses"
+KIND_INCOME_ITEMS = "incomeItems"
+KIND_EXPENSE_ITEMS = "expenseItems"
+KIND_INCOME_ENTRIES = "incomeEntries"
+KIND_EXPENSE_ENTRIES = "expenseEntries"
+PAGE_KINDS = (KIND_INCOME_ITEMS, KIND_EXPENSE_ITEMS, KIND_INCOME_ENTRIES, KIND_EXPENSE_ENTRIES)
+BUILTIN_PAGE_IDS = (PAGE_POOJAS, PAGE_EXPENSE_ITEMS, PAGE_DONATION_TYPES,
+                    PAGE_ORDERS, PAGE_DONATIONS, PAGE_EXPENSES)
+# Builtin pages that keep their rows in the fixed SQLite tables (not in state["rows"]).
+_PAGE_STATE_KEY = {
+    PAGE_POOJAS: "poojas", PAGE_EXPENSE_ITEMS: "expenseItems",
+    PAGE_DONATION_TYPES: "donationTypes", PAGE_ORDERS: "orders",
+    PAGE_DONATIONS: "donations", PAGE_EXPENSES: "expenses",
+}
+
 MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
               "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 MONTH_ML = ["ജനുവരി", "ഫെബ്രുവരി", "മാർച്ച്", "ഏപ്രിൽ", "മേയ്", "ജൂൺ",
@@ -816,6 +842,10 @@ def seed_state() -> dict:
         "donationTypes": [],
         "donations": [],
         "expenses": [],
+        "accounts": seed_accounts(),
+        "paymentMethods": seed_payment_methods(),
+        "pages": seed_pages(),
+        "rows": {},
         "updatedAt": now_iso(),
     }
 
@@ -926,7 +956,643 @@ def normalize_state(raw: dict) -> dict:
         e["itemName"] = as_str(e.get("itemName"))
         e["itemNameMl"] = as_str(e.get("itemNameMl"))
         e["amountOverridden"] = as_bool(e.get("amountOverridden"))
+    attach_pages_layer(s, raw)
     return s
+
+
+# --- Dynamic pages: columns, accounts, payment methods, quantity -------------
+
+def col_def(key: str, label: str, locked: bool = True, role: str = "",
+            combo: str = "", readonly: bool = False) -> dict:
+    return {"id": key, "key": key, "label": label, "locked": bool(locked),
+            "role": role or "", "combo": combo or "", "readonly": bool(readonly)}
+
+
+def builtin_page_columns(page_id: str) -> list:
+    if page_id == PAGE_POOJAS:
+        return [col_def("name", "Name", True, "name"),
+                col_def("frequency", "Frequency", True, "frequency", combo="frequency"),
+                col_def("price", "Price", True, "price"),
+                col_def("variable", "Variable", True, "variable"),
+                col_def("duplicatesAllowed", "Duplicates allowed", True, "duplicates")]
+    if page_id == PAGE_EXPENSE_ITEMS:
+        return [col_def("name", "Name", True, "name"),
+                col_def("price", "Price", True, "price"),
+                col_def("variable", "Variable", True, "variable")]
+    if page_id == PAGE_DONATION_TYPES:
+        return [col_def("name", "Name", True, "name")]
+    if page_id == PAGE_ORDERS:
+        return [col_def("date", "Date", True, "date"),
+                col_def("poojaId", "Pooja", True, "item", combo="items"),
+                col_def("periodStart", "Period", True, "period"),
+                col_def("quantity", "Qty", True, "quantity"),
+                col_def("amount", "Amount", True, "amount"),
+                col_def("name", "Name", True, "person"),
+                col_def("nakshathra", "Nakshathra", True, "nakshathra", combo="nakshathra"),
+                col_def("paymentMode", "Payment", True, "payment", combo="payment"),
+                col_def("refNumber", "Ref (optional)", True, "ref"),
+                col_def("receiptNo", "Receipt", True, "receipt", readonly=True)]
+    if page_id == PAGE_DONATIONS:
+        return [col_def("date", "Date", True, "date"),
+                col_def("typeId", "Donation type", True, "item", combo="items"),
+                col_def("amount", "Amount", True, "amount"),
+                col_def("name", "Name", True, "person"),
+                col_def("nakshathra", "Nakshathra", True, "nakshathra", combo="nakshathra"),
+                col_def("paymentMode", "Payment", True, "payment", combo="payment"),
+                col_def("refNumber", "Ref (optional)", True, "ref"),
+                col_def("remarks", "Remarks", True, "remarks"),
+                col_def("receiptNo", "Receipt", True, "receipt", readonly=True)]
+    if page_id == PAGE_EXPENSES:
+        return [col_def("date", "Date", True, "date"),
+                col_def("itemId", "Expense", True, "item", combo="items"),
+                col_def("quantity", "Qty", True, "quantity"),
+                col_def("amount", "Amount", True, "amount"),
+                col_def("person", "Person", True, "person"),
+                col_def("remarks", "Remarks", True, "remarks"),
+                col_def("paymentMode", "Payment", True, "payment", combo="payment")]
+    return []
+
+
+def default_item_columns(kind: str) -> list:
+    cols = [col_def("name", "Name", True, "name"),
+            col_def("price", "Price", True, "price"),
+            col_def("variable", "Variable", True, "variable")]
+    if kind == KIND_INCOME_ITEMS:
+        cols.append(col_def("frequency", "Frequency", True, "frequency", combo="frequency"))
+        cols.append(col_def("duplicatesAllowed", "Duplicates allowed", True, "duplicates"))
+    return cols
+
+
+def default_entry_columns(kind: str) -> list:
+    if kind == KIND_EXPENSE_ENTRIES:
+        return [col_def("date", "Date", True, "date"),
+                col_def("itemId", "Item", True, "item", combo="items"),
+                col_def("quantity", "Qty", True, "quantity"),
+                col_def("amount", "Amount", True, "amount"),
+                col_def("person", "Person", True, "person"),
+                col_def("nakshathra", "Nakshathra", True, "nakshathra", combo="nakshathra"),
+                col_def("paymentMode", "Payment", True, "payment", combo="payment"),
+                col_def("remarks", "Remarks", True, "remarks")]
+    return [col_def("date", "Date", True, "date"),
+            col_def("itemId", "Item", True, "item", combo="items"),
+            col_def("quantity", "Qty", True, "quantity"),
+            col_def("amount", "Amount", True, "amount"),
+            col_def("name", "Name", True, "person"),
+            col_def("nakshathra", "Nakshathra", True, "nakshathra", combo="nakshathra"),
+            col_def("paymentMode", "Payment", True, "payment", combo="payment")]
+
+
+def seed_accounts() -> list:
+    return [{"id": ACC_CASH, "name": "Cash", "locked": True},
+            {"id": ACC_BANK, "name": "Bank", "locked": True}]
+
+
+def seed_payment_methods() -> list:
+    return [{"id": "Cash", "name": "Cash", "accountId": ACC_CASH, "locked": True},
+            {"id": "Bank", "name": "Bank", "accountId": ACC_BANK, "locked": True},
+            {"id": "UPI", "name": "UPI", "accountId": ACC_BANK, "locked": True},
+            {"id": "Cheque", "name": "Cheque", "accountId": ACC_BANK, "locked": True}]
+
+
+def _seed_page(pid, name, kind, sheet, source="") -> dict:
+    return {"id": pid, "name": name, "kind": kind, "sheet": sheet, "builtin": True,
+            "sourcePageId": source, "columns": builtin_page_columns(pid)}
+
+
+def seed_pages() -> list:
+    return [
+        _seed_page(PAGE_POOJAS, "Poojas", KIND_INCOME_ITEMS, "Poojas"),
+        _seed_page(PAGE_EXPENSE_ITEMS, "Expense items", KIND_EXPENSE_ITEMS, "ExpenseItems"),
+        _seed_page(PAGE_DONATION_TYPES, "Donation types", KIND_INCOME_ITEMS, "DonationTypes"),
+        _seed_page(PAGE_ORDERS, "Orders", KIND_INCOME_ENTRIES, "Orders", PAGE_POOJAS),
+        _seed_page(PAGE_DONATIONS, "Donations", KIND_INCOME_ENTRIES, "Donations", PAGE_DONATION_TYPES),
+        _seed_page(PAGE_EXPENSES, "Expenses", KIND_EXPENSE_ENTRIES, "Expenses", PAGE_EXPENSE_ITEMS),
+    ]
+
+
+def normalize_column(raw: dict, locked_fallback: bool = False) -> dict:
+    if not isinstance(raw, dict):
+        return col_def("extra", "Extra", False)
+    key = as_str(raw.get("key") or raw.get("id") or "extra")
+    role = as_str(raw.get("role") or "")
+    readonly = bool(raw.get("readonly"))
+    if role == "quantity" or key == "quantity":
+        readonly = False
+    return {"id": as_str(raw.get("id") or key) or key, "key": key,
+            "label": as_str(raw.get("label") or key),
+            "locked": bool(raw["locked"]) if "locked" in raw else locked_fallback,
+            "role": role, "combo": as_str(raw.get("combo") or ""), "readonly": readonly}
+
+
+def _dedupe_exclusive_roles(cols: list) -> list:
+    exclusive = {"item", "person", "date", "amount", "payment", "quantity"}
+    prefer_item = ("typeId", "poojaId")
+    by_role: dict = {}
+    for i, c in enumerate(cols):
+        role = c.get("role") or ""
+        if role in exclusive:
+            by_role.setdefault(role, []).append(i)
+    drop = set()
+    for role, idxs in by_role.items():
+        if len(idxs) <= 1:
+            continue
+        keep = idxs[0]
+        if role == "item":
+            for i in idxs:
+                if cols[i].get("key") in prefer_item:
+                    keep = i
+                    break
+        for i in idxs:
+            if i != keep:
+                drop.add(i)
+    return [c for i, c in enumerate(cols) if i not in drop]
+
+
+def merge_columns(base: list, incoming: list | None) -> list:
+    by_key, order = {}, []
+    for c in base:
+        by_key[c["key"]] = dict(c)
+        order.append(c["key"])
+    for raw in incoming or []:
+        c = normalize_column(raw, locked_fallback=False)
+        if c["key"] in by_key:
+            keep = by_key[c["key"]]
+            if not keep.get("locked"):
+                keep["label"] = c.get("label") or keep["label"]
+            continue
+        by_key[c["key"]] = c
+        order.append(c["key"])
+    return _dedupe_exclusive_roles([by_key[k] for k in order])
+
+
+def normalize_accounts(raw) -> list:
+    accounts, seen = [], set()
+    for a in (raw or []):
+        if not isinstance(a, dict):
+            continue
+        aid = as_str(a.get("id") or "")
+        name = as_str(a.get("name") or "")
+        if not aid:
+            aid = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or new_id()
+        if aid in seen:
+            continue
+        seen.add(aid)
+        locked = bool(a.get("locked")) or aid in (ACC_CASH, ACC_BANK)
+        accounts.append({"id": aid, "name": name or aid, "locked": locked})
+    for seed in seed_accounts():
+        if seed["id"] not in seen:
+            accounts.append(dict(seed))
+            seen.add(seed["id"])
+    cash = next((a for a in accounts if a["id"] == ACC_CASH), None)
+    bank = next((a for a in accounts if a["id"] == ACC_BANK), None)
+    rest = [a for a in accounts if a["id"] not in (ACC_CASH, ACC_BANK)]
+    out = []
+    if cash:
+        out.append(cash)
+    if bank:
+        out.append(bank)
+    out.extend(rest)
+    return out
+
+
+def normalize_payment_methods(raw, accounts: list) -> list:
+    acc_ids = {a["id"] for a in accounts}
+    methods, seen = [], set()
+    for m in (raw or []):
+        if not isinstance(m, dict):
+            continue
+        mid = as_str(m.get("id") or m.get("name") or "")
+        name = as_str(m.get("name") or mid)
+        if not mid or mid in seen:
+            continue
+        seen.add(mid)
+        account_id = as_str(m.get("accountId") or "")
+        if account_id not in acc_ids:
+            account_id = ACC_CASH if mid == "Cash" or name == "Cash" else ACC_BANK
+        locked = bool(m.get("locked")) or mid in PAYMENT_MODES
+        methods.append({"id": mid, "name": name or mid, "accountId": account_id, "locked": locked})
+    for seed in seed_payment_methods():
+        if seed["id"] not in seen:
+            methods.append(dict(seed))
+            seen.add(seed["id"])
+    order = {k: i for i, k in enumerate(PAYMENT_MODES)}
+    methods.sort(key=lambda m: order.get(m["id"], 100))
+    return methods
+
+
+def normalize_pages(raw) -> list:
+    pages, seen = [], set()
+    for p in (raw or []):
+        if not isinstance(p, dict):
+            continue
+        pid = as_str(p.get("id") or "")
+        if not pid or pid in seen:
+            continue
+        seen.add(pid)
+        kind = as_str(p.get("kind") or "")
+        if kind not in PAGE_KINDS:
+            continue
+        builtin = bool(p.get("builtin")) or pid in BUILTIN_PAGE_IDS
+        if pid in BUILTIN_PAGE_IDS:
+            base_cols = builtin_page_columns(pid)
+        elif kind in (KIND_INCOME_ITEMS, KIND_EXPENSE_ITEMS):
+            base_cols = default_item_columns(kind)
+        else:
+            base_cols = default_entry_columns(kind)
+        sheet = as_str(p.get("sheet") or p.get("name") or pid)
+        source = as_str(p.get("sourcePageId") or "")
+        pages.append({"id": pid, "name": as_str(p.get("name") or pid), "kind": kind,
+                      "sheet": sheet, "builtin": builtin, "sourcePageId": source,
+                      "columns": merge_columns(base_cols, p.get("columns"))})
+    by_id = {p["id"]: p for p in pages}
+    ordered = []
+    for seed in seed_pages():
+        if seed["id"] in by_id:
+            cur = by_id[seed["id"]]
+            cur["builtin"] = True
+            cur["kind"] = seed["kind"]
+            cur["sourcePageId"] = seed["sourcePageId"]
+            cur["sheet"] = seed["sheet"]
+            cur["columns"] = merge_columns(seed["columns"], cur.get("columns"))
+            if not cur.get("name"):
+                cur["name"] = seed["name"]
+            ordered.append(cur)
+        else:
+            ordered.append(dict(seed))
+    for p in pages:
+        if p["id"] not in BUILTIN_PAGE_IDS:
+            ordered.append(p)
+    return ordered
+
+
+def page_by_id(state: dict, page_id: str) -> dict | None:
+    for p in state.get("pages") or []:
+        if p.get("id") == page_id:
+            return p
+    return None
+
+
+def item_pages(state: dict) -> list:
+    return [p for p in state.get("pages") or [] if p.get("kind") in (KIND_INCOME_ITEMS, KIND_EXPENSE_ITEMS)]
+
+
+def entry_pages(state: dict) -> list:
+    return [p for p in state.get("pages") or [] if p.get("kind") in (KIND_INCOME_ENTRIES, KIND_EXPENSE_ENTRIES)]
+
+
+def page_rows(state: dict, page: dict | str) -> list:
+    pid = page if isinstance(page, str) else (page or {}).get("id")
+    key = _PAGE_STATE_KEY.get(pid)
+    if key:
+        return state.get(key) or []
+    rows = state.get("rows")
+    if not isinstance(rows, dict):
+        return []
+    return rows.get(pid) or []
+
+
+def set_page_rows(state: dict, page_id: str, rows: list) -> None:
+    key = _PAGE_STATE_KEY.get(page_id)
+    if key:
+        state[key] = rows
+    else:
+        state.setdefault("rows", {})
+        state["rows"][page_id] = rows
+
+
+def item_key_for_page(page: dict) -> str:
+    for c in (page or {}).get("columns") or []:
+        if c.get("role") == "item":
+            return c.get("key") or "itemId"
+    pid = (page or {}).get("id")
+    if pid == PAGE_ORDERS:
+        return "poojaId"
+    if pid == PAGE_DONATIONS:
+        return "typeId"
+    return "itemId"
+
+
+def person_key_for_page(page: dict) -> str:
+    for c in (page or {}).get("columns") or []:
+        if c.get("role") == "person":
+            return c.get("key") or "name"
+    if (page or {}).get("id") == PAGE_EXPENSES:
+        return "person"
+    return "name"
+
+
+def find_item_on_page(state: dict, page_id: str, item_id: str):
+    for it in page_rows(state, page_id):
+        if it.get("id") == item_id:
+            return it
+    return None
+
+
+def entry_quantity(amount, price):
+    try:
+        p = float(price or 0)
+        a = float(amount or 0)
+    except (TypeError, ValueError):
+        return ""
+    if p == 0:
+        return ""
+    q = a / p
+    if abs(q - round(q)) < 1e-9:
+        return float(round(q))
+    return round(q, 6)
+
+
+def recompute_row_quantity(state: dict, page: dict, row: dict) -> None:
+    """Fill quantity from amount÷price only when it is missing (import / legacy)."""
+    if page.get("kind") not in (KIND_INCOME_ENTRIES, KIND_EXPENSE_ENTRIES):
+        return
+    q = row.get("quantity")
+    if q not in (None, ""):
+        return
+    ikey = item_key_for_page(page)
+    item = find_item_on_page(state, page.get("sourcePageId") or "", row.get(ikey) or "")
+    price = (item or {}).get("price")
+    filled = entry_quantity(row.get("amount"), price)
+    if filled != "":
+        row["quantity"] = filled
+
+
+def recompute_all_quantities(state: dict) -> None:
+    for page in entry_pages(state):
+        for row in page_rows(state, page):
+            recompute_row_quantity(state, page, row)
+
+
+def payment_method_by_ref(state: dict, ref: str) -> dict | None:
+    ref = as_str(ref)
+    if not ref:
+        return None
+    methods = state.get("paymentMethods") or seed_payment_methods()
+    for m in methods:
+        if m.get("id") == ref:
+            return m
+    for m in methods:
+        if m.get("name") == ref:
+            return m
+    mapped = parse_vocab(ref, PAY_EN, None, "")
+    if mapped:
+        for m in methods:
+            if m.get("id") == mapped or m.get("name") == mapped:
+                return m
+    return None
+
+
+def account_id_for_payment(state: dict, payment_ref: str) -> str:
+    m = payment_method_by_ref(state, payment_ref)
+    if m and m.get("accountId"):
+        return m["accountId"]
+    if (payment_ref or "") == "Cash" or (m and m.get("name") == "Cash"):
+        return ACC_CASH
+    return ACC_BANK
+
+
+def account_name(state: dict, account_id: str) -> str:
+    for a in state.get("accounts") or []:
+        if a.get("id") == account_id:
+            return a.get("name") or account_id
+    return {ACC_CASH: "Cash", ACC_BANK: "Bank"}.get(account_id, account_id or "")
+
+
+def zero_account_map(state: dict) -> dict:
+    return {a["id"]: 0.0 for a in state.get("accounts") or seed_accounts()}
+
+
+def copy_account_map(src: dict) -> dict:
+    return {k: float(v or 0) for k, v in (src or {}).items()}
+
+
+def _coerce_quantity(v):
+    if v in (None, ""):
+        return ""
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return ""
+    return float(round(f)) if abs(f - round(f)) < 1e-9 else f
+
+
+def attach_pages_layer(s: dict, raw: dict) -> None:
+    """Add accounts / paymentMethods / pages / custom rows / quantity to a normalized state."""
+    s["accounts"] = normalize_accounts(raw.get("accounts"))
+    s["paymentMethods"] = normalize_payment_methods(raw.get("paymentMethods"), s["accounts"])
+    s["pages"] = normalize_pages(raw.get("pages"))
+    incoming_rows = raw.get("rows") if isinstance(raw.get("rows"), dict) else {}
+    rows_out = {}
+    for page in s["pages"]:
+        pid = page["id"]
+        if pid in BUILTIN_PAGE_IDS:
+            continue
+        src = incoming_rows.get(pid) or []
+        clean = [r for r in src if isinstance(r, dict)]
+        if page["kind"] in (KIND_INCOME_ITEMS, KIND_EXPENSE_ITEMS):
+            for it in clean:
+                it["id"] = as_str(it.get("id")) or new_id()
+                fill_item_ml(it)
+                it["price"] = as_float(it.get("price"))
+                it["variable"] = bool(it.get("variable", True))
+                if page["kind"] == KIND_INCOME_ITEMS:
+                    it["frequency"] = it.get("frequency") if it.get("frequency") in FREQUENCIES else "day"
+                    it["duplicatesAllowed"] = bool(it.get("duplicatesAllowed", True))
+        else:
+            ikey = item_key_for_page(page)
+            pkey = person_key_for_page(page)
+            for r in clean:
+                r["id"] = as_str(r.get("id")) or new_id()
+                r["amount"] = as_float(r.get("amount"))
+                r["date"] = as_str(r.get("date"))
+                r[ikey] = as_str(r.get(ikey))
+                r[pkey] = person_stored(r.get(pkey))
+                r["nakshathra"] = as_str(r.get("nakshathra"))
+                r["paymentMode"] = as_str(r.get("paymentMode")) or "Cash"
+        rows_out[pid] = clean
+    s["rows"] = rows_out
+    # Quantity on builtin entry rows (orders / donations / expenses).
+    for o in s.get("orders") or []:
+        o["quantity"] = _coerce_quantity(o.get("quantity"))
+    for e in s.get("expenses") or []:
+        e["quantity"] = _coerce_quantity(e.get("quantity"))
+    recompute_all_quantities(s)
+
+
+# --- Account-aware period maths (dynamic pivots) -----------------------------
+
+def _in_date_range(d: str, d_from: str, d_to: str, inc_start=True, inc_end=True) -> bool:
+    d = (d or "")[:10]
+    if len(d) < 10:
+        return False
+    if d_from and (d < d_from if inc_start else d <= d_from):
+        return False
+    if d_to:
+        if inc_end and d > d_to:
+            return False
+        if not inc_end and d >= d_to:
+            return False
+    return True
+
+
+def compute_quantity_flows(state: dict, d_from: str, d_to: str,
+                           include_start: bool = True, include_end: bool = True) -> dict:
+    d_from, d_to = (d_from or "")[:10], (d_to or "")[:10]
+    flows = {a["id"]: {"in": 0.0, "out": 0.0} for a in state.get("accounts") or seed_accounts()}
+    income_pages, expense_pages = [], []
+    income_total = expense_total = 0.0
+    lang = lang_of(state)
+    for page in entry_pages(state):
+        ikey = item_key_for_page(page)
+        source_items = {it.get("id"): it for it in page_rows(state, page.get("sourcePageId") or "")}
+        by_item, page_amt, page_cnt = {}, 0.0, 0
+        is_income = page.get("kind") == KIND_INCOME_ENTRIES
+        for row in page_rows(state, page):
+            if row.get("draft"):
+                continue
+            if not _in_date_range(row.get("date"), d_from, d_to, include_start, include_end):
+                continue
+            amt = float(row.get("amount") or 0)
+            iid = as_str(row.get(ikey) or "")
+            item = source_items.get(iid) or {}
+            label = item_label(item, lang) if item else (iid or "—")
+            slot = by_item.setdefault(iid or "_", {"itemId": iid, "name": label, "count": 0, "amount": 0.0})
+            slot["count"] += 1
+            slot["amount"] += amt
+            page_amt += amt
+            page_cnt += 1
+            acc = account_id_for_payment(state, row.get("paymentMode") or "Cash")
+            flows.setdefault(acc, {"in": 0.0, "out": 0.0})
+            flows[acc]["in" if is_income else "out"] += amt
+        group = {"pageId": page.get("id"), "name": page.get("name") or page.get("id"),
+                 "count": page_cnt, "amount": page_amt,
+                 "items": sorted(by_item.values(), key=lambda x: (x["name"] or "").lower())}
+        if is_income:
+            income_pages.append(group)
+            income_total += page_amt
+        else:
+            expense_pages.append(group)
+            expense_total += page_amt
+    return {"flows": flows, "incomePages": income_pages, "expensePages": expense_pages,
+            "income": income_total, "expense": expense_total}
+
+
+def apply_account_flow(state: dict, balances: dict, d_from: str, d_to: str) -> dict:
+    bal = copy_account_map(balances)
+    if not d_from or not d_to or d_from >= d_to:
+        return bal
+    walked = compute_quantity_flows(state, d_from, d_to, include_start=True, include_end=False)
+    for aid, f in walked["flows"].items():
+        bal[aid] = float(bal.get(aid) or 0) + float(f["in"] or 0) - float(f["out"] or 0)
+    return bal
+
+
+def opening_accounts_at(state: dict, as_of: str) -> dict:
+    settings = state.get("settings") or {}
+    bal = zero_account_map(state)
+    bal[ACC_CASH] = float(settings.get("openingCash") or 0)
+    bal[ACC_BANK] = float(settings.get("openingBank") or 0)
+    start = books_start(settings)
+    as_of = (as_of or "")[:10]
+    if len(as_of) < 10:
+        return bal
+    po = settings.get("periodOpenings") or {}
+    if not isinstance(po, dict):
+        po = {}
+    keys = sorted(d for d in po if isinstance(d, str) and len(d) >= 10 and start <= d[:10] <= as_of)
+    cursor = start
+    for k in keys:
+        k = k[:10]
+        bal = apply_account_flow(state, bal, cursor, k)
+        ov = po.get(k) or {}
+        if isinstance(ov, dict):
+            for aid in list(bal.keys()):
+                if aid in ov and opening_is_set(ov.get(aid)):
+                    bal[aid] = float(ov[aid])
+            if opening_is_set(ov.get("cash")):
+                bal[ACC_CASH] = float(ov["cash"])
+            if opening_is_set(ov.get("bank")):
+                bal[ACC_BANK] = float(ov["bank"])
+        cursor = k
+    return apply_account_flow(state, bal, cursor, as_of)
+
+
+def pivot_block(state: dict, d_from: str, d_to: str) -> dict:
+    d_from, d_to = (d_from or "")[:10], (d_to or "")[:10]
+    opening = opening_accounts_at(state, d_from)
+    walked = compute_quantity_flows(state, d_from, d_to, include_start=True, include_end=True)
+    closing = copy_account_map(opening)
+    for aid, f in walked["flows"].items():
+        closing[aid] = float(closing.get(aid) or 0) + float(f["in"] or 0) - float(f["out"] or 0)
+    accounts = state.get("accounts") or seed_accounts()
+    opening_list = [{"id": a["id"], "name": a["name"], "amount": float(opening.get(a["id"]) or 0)} for a in accounts]
+    closing_list = [{"id": a["id"], "name": a["name"], "amount": float(closing.get(a["id"]) or 0)} for a in accounts]
+    flow_list = []
+    for a in accounts:
+        f = walked["flows"].get(a["id"]) or {"in": 0.0, "out": 0.0}
+        flow_list.append({"id": a["id"], "name": a["name"], "in": float(f["in"]), "out": float(f["out"])})
+    return {"from": d_from, "to": d_to, "opening": opening, "closing": closing,
+            "openingList": opening_list, "closingList": closing_list, "flowList": flow_list,
+            "openingTotal": sum(opening.values()), "closingTotal": sum(closing.values()),
+            "incomePages": walked["incomePages"], "expensePages": walked["expensePages"],
+            "income": walked["income"], "expense": walked["expense"], "flows": walked["flows"]}
+
+
+def dates_with_rows(state: dict, d_from: str = "", d_to: str = "") -> list:
+    keys = set()
+    for page in entry_pages(state):
+        for row in page_rows(state, page):
+            if row.get("draft"):
+                continue
+            d = (row.get("date") or "")[:10]
+            if len(d) < 10:
+                continue
+            if d_from and d < d_from:
+                continue
+            if d_to and d > d_to:
+                continue
+            keys.add(d)
+    return sorted(keys)
+
+
+def month_bounds(ym: str) -> tuple:
+    y, m = int(ym[:4]), int(ym[5:7])
+    return f"{ym}-01", f"{ym}-{monthrange(y, m)[1]:02d}"
+
+
+def pivot_payload(state: dict) -> dict:
+    """Account-aware pivot data for the dynamic-pages UI (Yearly / Monthly / Daily / Period)."""
+    df, dt = period_dates(state["settings"])
+    months = months_in_period(state)
+    month_blocks, openings = {}, {}
+    for ym in months:
+        m_start, m_end = month_bounds(ym)
+        d0, d1 = max(m_start, df), min(m_end, dt)
+        if d1 < d0:
+            continue
+        block = pivot_block(state, d0, d1)
+        days = {day: pivot_block(state, day, day) for day in dates_with_rows(state, d0, d1)}
+        month_blocks[ym] = {**block, "days": days}
+        openings[ym] = {
+            "openingCash": float(block["opening"].get(ACC_CASH) or 0),
+            "openingBank": float(block["opening"].get(ACC_BANK) or 0),
+            "openingTotal": block["openingTotal"],
+            "income": block["income"], "expense": block["expense"],
+            "closingCash": float(block["closing"].get(ACC_CASH) or 0),
+            "closingBank": float(block["closing"].get(ACC_BANK) or 0),
+            "closingTotal": block["closingTotal"],
+            "accounts": block["openingList"], "closingAccounts": block["closingList"],
+            "incomePages": block["incomePages"], "expensePages": block["expensePages"],
+            "flows": block["flowList"], "days": list(days.keys()),
+        }
+    label = format_period_label(state["settings"])
+    year_block = pivot_block(state, df, dt)
+    c0, b0 = opening_at(state, df)
+    return {"months": months, "years": [label], "monthBoxes": openings,
+            "monthBlocks": month_blocks, "yearBlock": year_block,
+            "yearBoxes": {label: period_boxes(state)},
+            "openingCash": c0, "openingBank": b0, "periodFrom": df, "periodTo": dt,
+            "accounts": state.get("accounts") or [], "paymentMethods": state.get("paymentMethods") or []}
 
 
 def load_state_from_disk() -> dict | None:
@@ -2903,12 +3569,15 @@ def parse_multipart(handler) -> tuple[str, bytes]:
 
 
 def public_meta():
+    methods = [m.get("name") or m.get("id") for m in (STATE.get("paymentMethods") or [])] if STATE else []
     return {
         "excelError": _excel_error,
         "lastSaved": STATE.get("updatedAt") if STATE else "",
         "version": APP_VERSION,
         "nakshathras": NAKSHATHRAS,
-        "paymentModes": PAYMENT_MODES,
+        "paymentModes": methods or list(PAYMENT_MODES),
+        "paymentMethods": (STATE.get("paymentMethods") if STATE else None) or seed_payment_methods(),
+        "accounts": (STATE.get("accounts") if STATE else None) or seed_accounts(),
         "frequencies": FREQUENCIES,
     }
 
@@ -3559,6 +4228,7 @@ class Store:
             if settings is None:
                 self._publish(None)
                 return None
+            page_blobs = {k: settings.pop(k, None) for k in ("accounts", "paymentMethods", "pages", "rows")}
             self.load_txn()
             if purge_empty_drafts:
                 c.execute("BEGIN IMMEDIATE")
@@ -3590,6 +4260,11 @@ class Store:
             self.state = state
             for kind in KINDS:
                 self._rebuild(kind)
+            state["accounts"] = normalize_accounts(page_blobs.get("accounts"))
+            state["paymentMethods"] = normalize_payment_methods(page_blobs.get("paymentMethods"), state["accounts"])
+            state["pages"] = normalize_pages(page_blobs.get("pages"))
+            state["rows"] = page_blobs.get("rows") if isinstance(page_blobs.get("rows"), dict) else {}
+            recompute_all_quantities(state)
             self.clashes = self._compute_clashes()
             self._publish(state)
             slow_log("load", time.time() - t0)
@@ -3952,6 +4627,10 @@ class Store:
         settings.update(state.get("settings") or {})
         for k, v in settings.items():
             c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES(?,?)", (k, _jdump(v)))
+        # Dynamic-pages layer: stored as JSON blobs in the settings table (migration-safe).
+        for key in ("accounts", "paymentMethods", "pages", "rows"):
+            if key in state:
+                c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES(?,?)", (key, _jdump(state[key])))
         if self._meta_get(c, "schema") is None:
             c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('schema', ?)", (_jdump(SCHEMA_VERSION),))
         return idmap
@@ -4460,6 +5139,7 @@ class Handler(BaseHTTPRequestHandler):
                     "setup": not ready and not up["upgrading"] and not up["error"],
                     "state": page_state() if ready and license_is_valid() else None,
                     "meta": public_meta(),
+                    "pivots": pivot_payload(STATE) if ready and license_is_valid() else None,
                     "upgrading": up["upgrading"],
                     "upgrade": {"phase": up["phase"], "done": up["done"], "total": up["total"],
                                 "message": up["message"], "error": up["error"]},
@@ -4476,7 +5156,8 @@ class Handler(BaseHTTPRequestHandler):
             with _state_lock:
                 st = page_state()
                 clashes = dict(STORE.clashes) if STORE is not None else {}
-            return self._json({"state": st, "meta": public_meta(), "clashes": clashes})
+                pivots = pivot_payload(STATE)
+            return self._json({"state": st, "meta": public_meta(), "clashes": clashes, "pivots": pivots})
         if path == "/api/export":
             return self._export()
         self.send_error(404)
@@ -4564,6 +5245,7 @@ class Handler(BaseHTTPRequestHandler):
                 "donationTypes": st["donationTypes"],
                 "ids": ids_all,
                 "state": page_state(),
+                "pivots": pivot_payload(st),
                 "receipts": {o["id"]: o["receiptNo"] for o in income_rows(st) if back.get(o["id"], o["id"]) in fresh},
             })
 
@@ -4632,7 +5314,7 @@ class Handler(BaseHTTPRequestHandler):
                 STORE.replace_all(seed_state())
             except Exception as exc:
                 return self._json({"error": f"Could not save: {exc}"}, 500)
-            return self._json({"ok": True, "state": page_state(), "meta": public_meta()})
+            return self._json({"ok": True, "state": page_state(), "meta": public_meta(), "pivots": pivot_payload(STATE)})
         if path in ("/api/import", "/api/open-another"):
             try:
                 _, data = parse_multipart(self)
@@ -4653,7 +5335,7 @@ class Handler(BaseHTTPRequestHandler):
                 STORE.replace_all(parsed)
             except Exception as exc:
                 return self._json({"error": f"Could not save: {exc}"}, 500)
-            return self._json({"ok": True, "state": page_state(), "meta": public_meta()})
+            return self._json({"ok": True, "state": page_state(), "meta": public_meta(), "pivots": pivot_payload(STATE)})
         if path == "/api/combine":
             try:
                 _, data = parse_multipart(self)
@@ -4693,7 +5375,7 @@ class Handler(BaseHTTPRequestHandler):
                 tmp.unlink(missing_ok=True)
             slow_log("combine", time.time() - t0)
             return self._json({"ok": True, "state": page_state(), "meta": public_meta(),
-                               "summary": summary, "backup": backup})
+                               "pivots": pivot_payload(STATE), "summary": summary, "backup": backup})
         if path == "/api/backup":
             if not operating_path().exists():
                 return self._json({"error": "No operating Excel yet"}, 400)
