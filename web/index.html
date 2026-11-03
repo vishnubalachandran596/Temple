@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Temple Accounts</title>
-  <link rel="stylesheet" href="/styles.css?v=100" />
+  <link rel="stylesheet" href="/styles.css?v=116" />
 </head>
 <body>
   <div id="lock-screen" class="overlay hidden">
@@ -57,12 +57,7 @@
         <label><span data-i18n="language">Language</span>
           <div id="flt-lang" class="combo-host"></div>
         </label>
-        <label><span data-i18n="openingCash">Opening cash</span>
-          <input type="number" id="set-cash" step="0.01" />
-        </label>
-        <label><span data-i18n="openingBank">Opening bank</span>
-          <input type="number" id="set-bank" step="0.01" />
-        </label>
+        <div id="opening-accounts" class="opening-accounts"></div>
         <label><span data-i18n="dateFrom">From</span>
           <input type="date" id="set-from" />
         </label>
@@ -83,159 +78,154 @@
       </div>
     </header>
     <div id="banner" class="banner hidden"></div>
-    <nav class="tabs" role="tablist">
-      <button type="button" class="tab on" data-tab="poojas" data-i18n="tabPoojas">Poojas</button>
-      <button type="button" class="tab" data-tab="items" data-i18n="tabItems">Expense items</button>
-      <button type="button" class="tab" data-tab="orders" data-i18n="tabOrders">Orders</button>
-      <button type="button" class="tab" data-tab="expenses" data-i18n="tabExpenses">Expenses</button>
-      <button type="button" class="tab" data-tab="pivots" data-i18n="tabPivots">Pivots</button>
+    <nav class="tabs" role="tablist" id="section-bar">
+      <button type="button" class="tab on" data-section="income" data-i18n="secIncome">Income</button>
+      <button type="button" class="tab" data-section="expense" data-i18n="secExpense">Expense</button>
+      <button type="button" class="tab" data-section="payments" data-i18n="secPayments">Payments</button>
+      <button type="button" class="tab" data-section="pivots" data-i18n="secPivots">Pivots</button>
+      <button type="button" class="btn tab-add" id="btn-add-page" title="Add page" data-i18n="addPage">+ Page</button>
     </nav>
+    <nav class="subtabs" role="tablist" id="subtab-bar" aria-label="Pages"></nav>
 
-    <section id="tab-poojas" class="panel on">
+    <section id="tab-poojas" class="panel on" data-page-id="poojas">
       <div class="panel-head">
         <h2 data-i18n="tabPoojas">Poojas</h2>
-        <button type="button" class="btn primary" id="add-pooja" data-i18n="addPooja">+ Add pooja</button>
+        <div class="panel-actions">
+          <button type="button" class="btn" data-edit-columns="poojas">Edit columns</button>
+          <button type="button" class="btn primary" id="add-pooja" data-i18n="addPooja">+ Add pooja</button>
+        </div>
       </div>
       <div class="table-wrap">
         <table>
-          <thead>
-            <tr>
-              <th data-i18n="colName">Name</th>
-              <th data-i18n="colFrequency">Frequency</th>
-              <th data-i18n="colPrice">Price</th>
-              <th data-i18n="colVariable">Variable</th>
-              <th data-i18n="colDuplicates">Duplicates allowed</th>
-              <th></th>
-            </tr>
-          </thead>
+          <thead id="pooja-head"></thead>
           <tbody id="pooja-body"></tbody>
         </table>
       </div>
     </section>
 
-    <section id="tab-items" class="panel">
+    <section id="tab-items" class="panel" data-page-id="expenseItems">
       <div class="panel-head">
         <h2 data-i18n="tabItems">Expense items</h2>
-        <button type="button" class="btn primary" id="add-item" data-i18n="addItem">+ Add item</button>
+        <div class="panel-actions">
+          <button type="button" class="btn" data-edit-columns="expenseItems">Edit columns</button>
+          <button type="button" class="btn primary" id="add-item" data-i18n="addItem">+ Add item</button>
+        </div>
       </div>
       <div class="table-wrap">
         <table>
-          <thead>
-            <tr>
-              <th data-i18n="colName">Name</th>
-              <th data-i18n="colPrice">Price</th>
-              <th data-i18n="colVariable">Variable</th>
-              <th></th>
-            </tr>
-          </thead>
+          <thead id="item-head"></thead>
           <tbody id="item-body"></tbody>
         </table>
       </div>
     </section>
 
-    <section id="tab-orders" class="panel">
+    <section id="tab-orders" class="panel" data-page-id="orders">
       <div class="panel-head">
         <h2 data-i18n="tabOrders">Orders</h2>
-        <button type="button" class="btn primary" id="add-order" data-i18n="addOrder">+ Add order</button>
+        <div class="panel-actions">
+          <button type="button" class="btn" data-edit-columns="orders">Edit columns</button>
+          <button type="button" class="btn primary" id="add-order" data-i18n="addOrder">+ Add order</button>
+        </div>
       </div>
       <div class="table-wrap">
         <table>
-          <thead>
-            <tr>
-              <th data-i18n="colDate">Date</th>
-              <th data-i18n="colPooja">Pooja</th>
-              <th data-i18n="colPeriod">Period</th>
-              <th data-i18n="colAmount">Amount</th>
-              <th data-i18n="colName">Name</th>
-              <th data-i18n="colNakshathra">Nakshathra</th>
-              <th data-i18n="colPayment">Payment</th>
-              <th data-i18n="colRef">Ref (optional)</th>
-              <th></th>
-            </tr>
-          </thead>
+          <thead id="order-head"></thead>
           <tbody id="order-body"></tbody>
         </table>
       </div>
     </section>
 
-    <section id="tab-expenses" class="panel">
+    <section id="tab-expenses" class="panel" data-page-id="expenses">
       <div class="panel-head">
         <h2 data-i18n="tabExpenses">Expenses</h2>
-        <button type="button" class="btn primary" id="add-expense" data-i18n="addExpense">+ Add expense</button>
+        <div class="panel-actions">
+          <button type="button" class="btn" data-edit-columns="expenses">Edit columns</button>
+          <button type="button" class="btn primary" id="add-expense" data-i18n="addExpense">+ Add expense</button>
+        </div>
       </div>
       <div class="table-wrap">
         <table>
-          <thead>
-            <tr>
-              <th data-i18n="colDate">Date</th>
-              <th data-i18n="colExpense">Expense</th>
-              <th data-i18n="colAmount">Amount</th>
-              <th data-i18n="colPerson">Person</th>
-              <th data-i18n="colRemarks">Remarks</th>
-              <th data-i18n="colPayment">Payment</th>
-              <th></th>
-            </tr>
-          </thead>
+          <thead id="expense-head"></thead>
           <tbody id="expense-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <div id="custom-panels"></div>
+
+    <section id="tab-accounts" class="panel">
+      <div class="panel-head">
+        <h2 data-i18n="tabAccounts">Accounts</h2>
+        <button type="button" class="btn primary" id="add-account">+ Add account</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Name</th><th></th></tr></thead>
+          <tbody id="account-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="tab-payments" class="panel">
+      <div class="panel-head">
+        <h2 data-i18n="tabPayments">Payment methods</h2>
+        <button type="button" class="btn primary" id="add-payment">+ Add method</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Name</th><th>Account</th><th></th></tr></thead>
+          <tbody id="payment-body"></tbody>
         </table>
       </div>
     </section>
 
     <section id="tab-pivots" class="panel">
       <div class="pivot-switch">
-        <button type="button" class="btn primary" id="pivot-monthly" data-i18n="monthly">Monthly</button>
         <button type="button" class="btn" id="pivot-yearly" data-i18n="yearly">Yearly</button>
-      </div>
-      <div id="pivot-month-view">
-        <div class="filters">
-          <label><span data-i18n="colMonth">Month</span>
-            <div id="flt-month" class="combo-host"></div>
-          </label>
-          <label><span data-i18n="colPooja">Pooja</span>
-            <div id="flt-pooja" class="combo-host"></div>
-          </label>
-          <label><span data-i18n="colExpense">Expense</span>
-            <div id="flt-expense" class="combo-host"></div>
-          </label>
-        </div>
-        <div class="boxes" id="month-boxes"></div>
-        <div class="split">
-          <div>
-            <h3 data-i18n="income">Income</h3>
-            <table><thead><tr><th data-i18n="colPooja">Pooja</th><th data-i18n="colCount">Count</th><th data-i18n="colAmount">Amount</th></tr></thead><tbody id="month-income"></tbody></table>
-          </div>
-          <div>
-            <h3 data-i18n="expenses">Expenses</h3>
-            <table><thead><tr><th data-i18n="colExpense">Expense</th><th data-i18n="colCount">Count</th><th data-i18n="colAmount">Amount</th></tr></thead><tbody id="month-expense"></tbody></table>
-          </div>
-        </div>
+        <button type="button" class="btn primary" id="pivot-monthly" data-i18n="monthly">Monthly</button>
+        <button type="button" class="btn" id="pivot-period" data-i18n="periodMode">Period</button>
       </div>
       <div id="pivot-year-view" class="hidden">
         <div class="filters">
           <label><span data-i18n="colYear">Year</span>
             <div id="flt-year" class="combo-host"></div>
           </label>
-          <label><span data-i18n="colPooja">Pooja</span>
-            <div id="flt-year-pooja" class="combo-host"></div>
-          </label>
-          <label><span data-i18n="colExpense">Expense</span>
-            <div id="flt-year-expense" class="combo-host"></div>
+        </div>
+        <div id="year-pivot-root"></div>
+      </div>
+      <div id="pivot-month-view">
+        <div class="filters">
+          <label><span data-i18n="colMonth">Month</span>
+            <div id="flt-month" class="combo-host"></div>
           </label>
         </div>
-        <div class="boxes" id="year-boxes"></div>
-        <div class="split">
-          <div>
-            <h3 data-i18n="income">Income</h3>
-            <table><thead><tr><th data-i18n="colPooja">Pooja</th><th data-i18n="colCount">Count</th><th data-i18n="colAmount">Amount</th></tr></thead><tbody id="year-income"></tbody></table>
-          </div>
-          <div>
-            <h3 data-i18n="expenses">Expenses</h3>
-            <table><thead><tr><th data-i18n="colExpense">Expense</th><th data-i18n="colCount">Count</th><th data-i18n="colAmount">Amount</th></tr></thead><tbody id="year-expense"></tbody></table>
-          </div>
+        <div id="month-pivot-root"></div>
+      </div>
+      <div id="pivot-period-view" class="hidden">
+        <div class="filters">
+          <label><span data-i18n="dateFrom">From</span>
+            <input type="date" id="pivot-period-from" />
+          </label>
+          <label><span data-i18n="dateTo">To</span>
+            <input type="date" id="pivot-period-to" />
+          </label>
         </div>
+        <div id="period-pivot-root"></div>
       </div>
     </section>
   </div>
-  <script src="/app.js?v=101"></script>
+
+  <div id="modal" class="overlay hidden">
+    <div class="card setup-card" id="modal-card">
+      <h2 id="modal-title"></h2>
+      <div id="modal-body"></div>
+      <div class="setup-actions">
+        <button type="button" class="btn" id="modal-cancel">Cancel</button>
+        <button type="button" class="btn primary" id="modal-ok">OK</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js?v=116"></script>
 </body>
 </html>

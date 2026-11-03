@@ -126,7 +126,7 @@ Do not commit `licensing/` (private material).
 
 - Pooja **names** unique. Expense item **names** unique.
 - Booking uniqueness is by **pooja + overlapping period**, not by name of devotee. `frequency === "one"` or `duplicatesAllowed` skips the clash check. Period: one/day = that date; month = that calendar month; year = that year; duration = start–end. Clash rows get `.row-bad`; whole-state save is blocked until fixed.
-- Incomplete rows: if the user started an order (name or nakshathra) it must have date, pooja, name, nakshathra, payment. Same idea for expenses (person/remarks → date, item, person, remarks).
+- Incomplete rows: if the user started an order (name) it must have date, pooja, name, payment. Nakshathra stays a locked basic field but is optional. Same idea for expenses (person/remarks → date, item, person, remarks).
 - No Save button. Autosave debounce ~400ms once mandatory fields are filled; `#save-status` shows ✓ Saved.
 - Order amount is always copied from the pooja price and is read-only. Changing the pooja (or its price) updates those orders. Expense amount is read-only when the item is not variable, and copied from the master when chosen.
 - Payment: **Cash** is cash; anything else (Bank, UPI, Cheque) is bank for opening/closing boxes.

@@ -6,6 +6,10 @@
   channel.addEventListener("message", (ev) => {
     if (ev.data === "claim") channel.postMessage("busy");
     if (ev.data === "busy") {
+      // Optional bypass for automation (localStorage temple-ignore-busy=1).
+      try {
+        if (localStorage.getItem("temple-ignore-busy") === "1") return;
+      } catch (_) {}
       blocked = true;
       $("lock-screen").classList.remove("hidden");
       $("activate-screen").classList.add("hidden");
@@ -20,7 +24,11 @@
   let pivots = null;
   let saveTimer = null;
   let dirty = false;
-  const filters = { month: "", pooja: "", expense: "", year: "", yearPooja: "", yearExpense: "" };
+  const filters = { month: "", year: "", periodFrom: "", periodTo: "", pivotMode: "monthly" };
+  let activeSection = "income";
+  let activeGroup = "poojas";
+  let activeTab = "poojas";
+  let modalAction = null;
 
   const NAME_ML = {
     "Ganapathi Homam": "ഗണപതിഹോമം",
@@ -94,6 +102,19 @@
       tabOrders: "Orders",
       tabExpenses: "Expenses",
       tabPivots: "Pivots",
+      tabAccounts: "Accounts",
+      tabPayments: "Payment methods",
+      secIncome: "Income",
+      secExpense: "Expense",
+      secPayments: "Payments",
+      secPivots: "Pivots",
+      navItems: "Items",
+      navEntries: "Entries",
+      editColumns: "Edit columns",
+      addPage: "+ Page",
+      addAccount: "+ Add account",
+      addPayment: "+ Add method",
+      qty: "Qty",
       addPooja: "+ Add pooja",
       addItem: "+ Add item",
       addOrder: "+ Add order",
@@ -118,12 +139,15 @@
       colAmount: "Amount",
       monthly: "Monthly",
       yearly: "Yearly",
+      periodMode: "Period",
+      daysSection: "Days",
+      monthsSection: "Months",
       income: "Income",
       expenses: "Expenses",
       saved: "Saved",
       saving: "Saving…",
       notSaved: "Not saved",
-      needNameNak: "Name and nakshathra are required on every order.",
+      needNameNak: "Name is required on every order.",
       periodClash: "This pooja is already booked for that period. Change the date or pooja.",
       delete: "Delete",
       all: "All",
@@ -179,6 +203,15 @@
       tabOrders: "വഴിപാടുകൾ",
       tabExpenses: "ചെലവുകൾ",
       tabPivots: "ചുരുക്കക്കണക്ക്",
+      tabAccounts: "Accounts",
+      tabPayments: "Payment methods",
+      secIncome: "Income",
+      secExpense: "Expense",
+      secPayments: "Payments",
+      secPivots: "Pivots",
+      navItems: "Items",
+      navEntries: "Entries",
+      addPage: "+ Page",
       addPooja: "+ പൂജ ചേർക്കുക",
       addItem: "+ ഇനം ചേർക്കുക",
       addOrder: "+ വഴിപാട് ചേർക്കുക",
@@ -203,12 +236,15 @@
       colAmount: "തുക",
       monthly: "മാസക്കണക്ക്",
       yearly: "വർഷക്കണക്ക്",
+      periodMode: "കാലയളവ്",
+      daysSection: "ദിവസങ്ങൾ",
+      monthsSection: "മാസങ്ങൾ",
       income: "വരവ്",
       expenses: "ചെലവ്",
       saved: "സൂക്ഷിച്ചു",
       saving: "സൂക്ഷിക്കുന്നു…",
       notSaved: "സൂക്ഷിച്ചിട്ടില്ല",
-      needNameNak: "ഓരോ വഴിപാടിനും പേരും നക്ഷത്രവും വേണം.",
+      needNameNak: "ഓരോ വഴിപാടിനും പേര് വേണം.",
       periodClash: "ഈ പൂജ ആ കാലത്തിന് മുമ്പേ ബുക്ക് ചെയ്തിട്ടുണ്ട്. തീയതി അല്ലെങ്കിൽ പൂജ മാറ്റുക.",
       delete: "നീക്കം",
       all: "എല്ലാം",
@@ -540,15 +576,36 @@
     return inPeriod(d);
   }
   function orderVisible(o) {
-    if (!(o.name || "").trim() || !o.nakshathra || !o.date) return true;
+    if (!(o.name || "").trim() || !o.date) return true;
     return inPeriod(o.date);
   }
   function expenseVisible(e) {
     if (!e.date || ((e.person || e.remarks) && (!e.itemId || !e.person || !e.remarks))) return true;
     return inPeriod(e.date);
   }
+
+  function accountsList() {
+    return (state && state.accounts) || (meta && meta.accounts) || [
+      { id: "cash", name: "Cash", locked: true },
+      { id: "bank", name: "Bank", locked: true },
+    ];
+  }
+  function paymentMethodsList() {
+    return (state && state.paymentMethods) || (meta && meta.paymentMethods) || [];
+  }
+  function paymentOptions() {
+    const methods = paymentMethodsList();
+    if (methods.length) return methods.map((m) => ({ id: m.id, name: m.name || m.id }));
+    return namesToOptions(meta.paymentModes || ["Cash", "Bank", "UPI", "Cheque"]);
+  }
+  function accountIdForPayment(ref) {
+    const methods = paymentMethodsList();
+    let m = methods.find((x) => x.id === ref) || methods.find((x) => x.name === ref);
+    if (m && m.accountId) return m.accountId;
+    return ref === "Cash" ? "cash" : "bank";
+  }
   function isBankMode(mode) {
-    return (mode || "") !== "Cash";
+    return accountIdForPayment(mode) === "bank";
   }
   function openingIsSet(n) {
     return Number(n || 0) !== 0;
@@ -557,70 +614,127 @@
     const raw = (state && state.settings && state.settings.periodOpenings) || {};
     return raw && typeof raw === "object" ? raw : {};
   }
-  function applyFlow(cash, bank, dFrom, dTo) {
-    if (!dFrom || !dTo || dFrom >= dTo) return { cash, bank };
-    (state.orders || []).forEach((o) => {
-      const d = (o.date || "").slice(0, 10);
-      if (d.length < 10 || d < dFrom || d >= dTo) return;
-      const amt = Number(o.amount || 0);
-      if (isBankMode(o.paymentMode)) bank += amt;
-      else cash += amt;
-    });
-    (state.expenses || []).forEach((e) => {
-      const d = (e.date || "").slice(0, 10);
-      if (d.length < 10 || d < dFrom || d >= dTo) return;
-      const amt = Number(e.amount || 0);
-      if (isBankMode(e.paymentMode)) bank -= amt;
-      else cash -= amt;
-    });
-    return { cash, bank };
+  function zeroBalances() {
+    const bal = {};
+    accountsList().forEach((a) => { bal[a.id] = 0; });
+    return bal;
   }
-  function openingAt(asOf) {
-    let cash = Number((state && state.settings && state.settings.openingCash) || 0);
-    let bank = Number((state && state.settings && state.settings.openingBank) || 0);
+  function entryPages() {
+    return ((state && state.pages) || []).filter((p) => p.kind === "incomeEntries" || p.kind === "expenseEntries");
+  }
+  function pageById(id) {
+    return ((state && state.pages) || []).find((p) => p.id === id) || null;
+  }
+  function pageRows(page) {
+    const pid = typeof page === "string" ? page : page.id;
+    if (pid === "poojas") return state.poojas || [];
+    if (pid === "expenseItems") return state.expenseItems || [];
+    if (pid === "orders") return state.orders || [];
+    if (pid === "expenses") return state.expenses || [];
+    if (!state.rows || typeof state.rows !== "object") state.rows = {};
+    if (!state.rows[pid]) state.rows[pid] = [];
+    return state.rows[pid];
+  }
+  function itemKeyForPage(page) {
+    const col = (page.columns || []).find((c) => c.role === "item");
+    if (col) return col.key;
+    return page.id === "orders" ? "poojaId" : "itemId";
+  }
+  function personKeyForPage(page) {
+    const col = (page.columns || []).find((c) => c.role === "person");
+    if (col) return col.key;
+    return page.id === "expenses" ? "person" : "name";
+  }
+  function findItem(pageId, itemId) {
+    return pageRows(pageId).find((it) => it.id === itemId) || null;
+  }
+  function entryQuantity(amount, price) {
+    const p = Number(price || 0);
+    const a = Number(amount || 0);
+    if (!p) return "";
+    const q = a / p;
+    return Math.abs(q - Math.round(q)) < 1e-9 ? Math.round(q) : Math.round(q * 1e6) / 1e6;
+  }
+  function recomputeQuantity(page, row) {
+    const item = findItem(page.sourcePageId || "", row[itemKeyForPage(page)]);
+    row.quantity = entryQuantity(row.amount, item && item.price);
+  }
+  function applyFlowBalances(bal, dFrom, dTo) {
+    if (!dFrom || !dTo || dFrom >= dTo) return bal;
+    const out = { ...bal };
+    entryPages().forEach((page) => {
+      const income = page.kind === "incomeEntries";
+      pageRows(page).forEach((row) => {
+        const d = (row.date || "").slice(0, 10);
+        if (d.length < 10 || d < dFrom || d >= dTo) return;
+        const amt = Number(row.amount || 0);
+        const acc = accountIdForPayment(row.paymentMode || "Cash");
+        out[acc] = Number(out[acc] || 0) + (income ? amt : -amt);
+      });
+    });
+    return out;
+  }
+  function openingBalancesAt(asOf) {
+    const bal = zeroBalances();
+    bal.cash = Number((state && state.settings && state.settings.openingCash) || 0);
+    bal.bank = Number((state && state.settings && state.settings.openingBank) || 0);
     const start = booksStart();
     const as = (asOf || "").slice(0, 10);
-    if (as.length < 10) return { cash, bank };
+    if (as.length < 10) return bal;
     const po = periodOpeningMap();
     const keys = Object.keys(po)
       .map((d) => (d || "").slice(0, 10))
       .filter((d) => d.length === 10 && d >= start && d <= as)
       .sort();
     let cursor = start;
+    let cur = { ...bal };
     keys.forEach((k) => {
-      const flowed = applyFlow(cash, bank, cursor, k);
-      cash = flowed.cash;
-      bank = flowed.bank;
+      cur = applyFlowBalances(cur, cursor, k);
       const ov = po[k] || {};
-      if (openingIsSet(ov.cash)) cash = Number(ov.cash);
-      if (openingIsSet(ov.bank)) bank = Number(ov.bank);
+      accountsList().forEach((a) => {
+        if (openingIsSet(ov[a.id])) cur[a.id] = Number(ov[a.id]);
+      });
+      if (openingIsSet(ov.cash)) cur.cash = Number(ov.cash);
+      if (openingIsSet(ov.bank)) cur.bank = Number(ov.bank);
       cursor = k;
     });
-    return applyFlow(cash, bank, cursor, as);
+    return applyFlowBalances(cur, cursor, as);
+  }
+  function openingAt(asOf) {
+    const bal = openingBalancesAt(asOf);
+    return { cash: Number(bal.cash || 0), bank: Number(bal.bank || 0), balances: bal };
+  }
+  function applyFlow(cash, bank, dFrom, dTo) {
+    const bal = applyFlowBalances({ cash, bank }, dFrom, dTo);
+    return { cash: Number(bal.cash || 0), bank: Number(bal.bank || 0) };
   }
   function storedPeriodOpening(df) {
     const ov = periodOpeningMap()[df] || {};
-    return { cash: Number(ov.cash || 0), bank: Number(ov.bank || 0) };
+    const out = {};
+    accountsList().forEach((a) => { out[a.id] = Number(ov[a.id] || 0); });
+    out.cash = Number(ov.cash != null ? ov.cash : out.cash || 0);
+    out.bank = Number(ov.bank != null ? ov.bank : out.bank || 0);
+    return out;
   }
-  function cashEditable() {
+  function accountEditable(accountId) {
     const df = periodFrom();
-    if (openingIsSet(storedPeriodOpening(df).cash)) return false;
-    if (df === booksStart() && openingIsSet(state.settings.openingCash)) return false;
+    const ov = storedPeriodOpening(df);
+    if (openingIsSet(ov[accountId])) return false;
+    if (df === booksStart()) {
+      if (accountId === "cash" && openingIsSet(state.settings.openingCash)) return false;
+      if (accountId === "bank" && openingIsSet(state.settings.openingBank)) return false;
+    }
     return true;
   }
-  function bankEditable() {
-    const df = periodFrom();
-    if (openingIsSet(storedPeriodOpening(df).bank)) return false;
-    if (df === booksStart() && openingIsSet(state.settings.openingBank)) return false;
-    return true;
-  }
+  function cashEditable() { return accountEditable("cash"); }
+  function bankEditable() { return accountEditable("bank"); }
   function setPeriodOpeningField(field, value) {
     const df = periodFrom();
     if (!df) return;
     if (!state.settings.periodOpenings || typeof state.settings.periodOpenings !== "object") {
       state.settings.periodOpenings = {};
     }
-    const cur = state.settings.periodOpenings[df] || { cash: 0, bank: 0 };
+    const cur = state.settings.periodOpenings[df] || {};
     cur[field] = Number(value || 0);
     state.settings.periodOpenings[df] = cur;
     if (df === booksStart()) {
@@ -628,6 +742,75 @@
       if (field === "bank") state.settings.openingBank = cur.bank;
     }
   }
+  function pivotBlock(dFrom, dTo) {
+    const opening = openingBalancesAt(dFrom);
+    const flows = {};
+    accountsList().forEach((a) => { flows[a.id] = { in: 0, out: 0 }; });
+    const incomePages = [];
+    const expensePages = [];
+    let income = 0;
+    let expense = 0;
+    entryPages().forEach((page) => {
+      const ikey = itemKeyForPage(page);
+      const source = {};
+      pageRows(page.sourcePageId || "").forEach((it) => { source[it.id] = it; });
+      const byItem = {};
+      let pageAmt = 0;
+      let pageCnt = 0;
+      const isIncome = page.kind === "incomeEntries";
+      pageRows(page).forEach((row) => {
+        const d = (row.date || "").slice(0, 10);
+        if (d.length < 10 || d < dFrom || d > dTo) return;
+        const amt = Number(row.amount || 0);
+        const iid = row[ikey] || "";
+        const item = source[iid] || {};
+        const slot = byItem[iid || "_"] || { itemId: iid, name: displayName(item) || iid || "—", count: 0, amount: 0 };
+        slot.count += 1;
+        slot.amount += amt;
+        byItem[iid || "_"] = slot;
+        pageAmt += amt;
+        pageCnt += 1;
+        const acc = accountIdForPayment(row.paymentMode || "Cash");
+        if (!flows[acc]) flows[acc] = { in: 0, out: 0 };
+        if (isIncome) flows[acc].in += amt;
+        else flows[acc].out += amt;
+      });
+      if (pageCnt || pageAmt) {
+        const group = {
+          pageId: page.id,
+          name: page.name || page.id,
+          count: pageCnt,
+          amount: pageAmt,
+          items: Object.values(byItem).sort((a, b) => String(a.name).localeCompare(String(b.name))),
+        };
+        if (isIncome) { incomePages.push(group); income += pageAmt; }
+        else { expensePages.push(group); expense += pageAmt; }
+      }
+    });
+    const closing = { ...opening };
+    Object.keys(flows).forEach((aid) => {
+      closing[aid] = Number(closing[aid] || 0) + flows[aid].in - flows[aid].out;
+    });
+    return {
+      opening, closing, flows, incomePages, expensePages, income, expense,
+      openingTotal: Object.values(opening).reduce((s, n) => s + Number(n || 0), 0),
+      closingTotal: Object.values(closing).reduce((s, n) => s + Number(n || 0), 0),
+    };
+  }
+  function datesWithRows(dFrom, dTo) {
+    const keys = new Set();
+    entryPages().forEach((page) => {
+      pageRows(page).forEach((row) => {
+        const d = (row.date || "").slice(0, 10);
+        if (d.length < 10) return;
+        if (dFrom && d < dFrom) return;
+        if (dTo && d > dTo) return;
+        keys.add(d);
+      });
+    });
+    return [...keys].sort();
+  }
+
   function defaultViewDate() {
     const today = new Date().toISOString().slice(0, 10);
     const df = periodFrom();
@@ -642,17 +825,43 @@
     if (parts.length < 3) return iso || "";
     return `${Number(parts[2])} ${names[Number(parts[1]) - 1]} ${parts[0]}`;
   }
+
   function paintOpening() {
     if (!state) return;
-    const cashEl = $("set-cash");
-    const bankEl = $("set-bank");
-    if (!cashEl || !bankEl) return;
-    const { cash, bank } = openingAt(periodFrom());
-    cashEl.readOnly = !cashEditable();
-    bankEl.readOnly = !bankEditable();
-    if (document.activeElement !== cashEl) cashEl.value = cash;
-    if (document.activeElement !== bankEl) bankEl.value = bank;
+    const host = $("opening-accounts");
+    if (!host) return;
+    const df = periodFrom();
+    const ov = storedPeriodOpening(df);
+    const books = booksStart();
+    host.innerHTML = "";
+    accountsList().forEach((acc) => {
+      const label = document.createElement("label");
+      const span = document.createElement("span");
+      span.textContent = "Opening " + (acc.name || acc.id);
+      const input = document.createElement("input");
+      input.type = "number";
+      input.step = "0.01";
+      input.dataset.accountId = acc.id;
+      let val = Number(ov[acc.id] || 0);
+      if (!openingIsSet(val) && df === books) {
+        if (acc.id === "cash") val = Number(state.settings.openingCash || 0);
+        if (acc.id === "bank") val = Number(state.settings.openingBank || 0);
+      }
+      input.value = val;
+      input.readOnly = !accountEditable(acc.id);
+      input.addEventListener("change", () => {
+        if (!accountEditable(acc.id)) { paintOpening(); return; }
+        setPeriodOpeningField(acc.id, input.value);
+        scheduleSave();
+        paintOpening();
+        renderPivots();
+      });
+      label.appendChild(span);
+      label.appendChild(input);
+      host.appendChild(label);
+    });
   }
+
   function applyI18n() {
     document.documentElement.lang = lang();
     document.querySelectorAll("[data-i18n]").forEach((el) => {
@@ -1066,6 +1275,35 @@
     el.textContent = "";
   }
 
+  function syncHeaderDates() {
+    const fromEl = $("set-from");
+    const toEl = $("set-to");
+    if (fromEl) fromEl.value = (state.settings.dateFrom || "").slice(0, 10);
+    if (toEl) toEl.value = (state.settings.dateTo || "").slice(0, 10);
+    const df = periodFrom();
+    const dt = periodTo();
+    if ($("fy-line")) $("fy-line").textContent = df && dt ? `${formatIso(df)} – ${formatIso(dt)}` : "";
+  }
+
+  function expandRangeToIncludeDate(raw) {
+    if (!state || !state.settings) return false;
+    const d = (raw || "").slice(0, 10);
+    if (d.length < 10) return false;
+    let changed = false;
+    const curFrom = (state.settings.dateFrom || "").slice(0, 10);
+    const curTo = (state.settings.dateTo || "").slice(0, 10);
+    if (!curFrom || d < curFrom) {
+      state.settings.dateFrom = d;
+      changed = true;
+    }
+    if (!curTo || d > curTo) {
+      state.settings.dateTo = d;
+      changed = true;
+    }
+    if (changed) syncHeaderDates();
+    return changed;
+  }
+
   function scheduleSave() {
     dirty = true;
     const err = orderSaveError();
@@ -1104,6 +1342,7 @@
       paintOpening();
       renderMonthPivot();
       renderYearPivot();
+      renderPeriodPivot();
       return true;
     } catch (err) {
       showBanner(err.message, true);
@@ -1133,6 +1372,14 @@
   }
 
   function renderPoojas() {
+    const head = $("pooja-head");
+    if (head) {
+      const extras = ((pageById("poojas") || {}).columns || []).filter((c) => !c.locked).map((c) => c.label || c.key);
+      head.innerHTML = `<tr>
+        <th data-i18n="colName">Name</th><th data-i18n="colFrequency">Frequency</th><th data-i18n="colPrice">Price</th>
+        <th data-i18n="colVariable">Variable</th><th data-i18n="colDuplicates">Duplicates allowed</th>
+        ${extras.map((x) => `<th>${x}</th>`).join("")}<th></th></tr>`;
+    }
     hideCombo();
     const body = $("pooja-body");
     body.innerHTML = "";
@@ -1226,6 +1473,13 @@
 
   function renderItems() {
     hideCombo();
+    const head = $("item-head");
+    if (head) {
+      const extras = ((pageById("expenseItems") || {}).columns || []).filter((c) => !c.locked).map((c) => c.label || c.key);
+      head.innerHTML = `<tr>
+        <th data-i18n="colName">Name</th><th data-i18n="colPrice">Price</th><th data-i18n="colVariable">Variable</th>
+        ${extras.map((x) => `<th>${x}</th>`).join("")}<th></th></tr>`;
+    }
     const body = $("item-body");
     body.innerHTML = "";
     (state.expenseItems || []).forEach((it) => {
@@ -1332,7 +1586,7 @@
   function orderSaveError() {
     if (!state) return "";
     for (const o of state.orders || []) {
-      if (!(o.name || "").trim() || !o.nakshathra) return t("needNameNak");
+      if (!(o.name || "").trim()) return t("needNameNak");
     }
     for (const o of state.orders || []) {
       if (findOrderClash(o)) return t("periodClash");
@@ -1343,7 +1597,7 @@
   function paintOrderRows() {
     const bad = {};
     (state.orders || []).forEach((o) => {
-      if (!(o.name || "").trim() || !o.nakshathra || findOrderClash(o)) bad[o.id] = true;
+      if (!(o.name || "").trim() || findOrderClash(o)) bad[o.id] = true;
     });
     document.querySelectorAll("#order-body tr").forEach((tr) => {
       tr.classList.toggle("row-bad", !!bad[tr.dataset.id]);
@@ -1414,6 +1668,15 @@
 
   function renderOrders() {
     hideCombo();
+    const head = $("order-head");
+    if (head) {
+      const extras = ((pageById("orders") || {}).columns || []).filter((c) => !c.locked).map((c) => c.label || c.key);
+      head.innerHTML = `<tr>
+        <th data-i18n="colDate">Date</th><th data-i18n="colPooja">Pooja</th><th data-i18n="colPeriod">Period</th>
+        <th data-i18n="qty">Qty</th><th data-i18n="colAmount">Amount</th><th data-i18n="colName">Name</th>
+        <th data-i18n="colNakshathra">Nakshathra</th><th data-i18n="colPayment">Payment</th>
+        <th data-i18n="colRef">Ref (optional)</th>${extras.map((x) => `<th>${x}</th>`).join("")}<th></th></tr>`;
+    }
     const body = $("order-body");
     body.innerHTML = "";
     const opts = (state.poojas || []).map(itemOption);
@@ -1428,6 +1691,7 @@
         const row = liveOrder(o.id);
         if (!row) return;
         row.date = date.value;
+        expandRangeToIncludeDate(row.date);
         if (!row.periodStart) {
           row.periodStart = date.value;
           row.periodEnd = date.value;
@@ -1467,6 +1731,11 @@
       amount.value = o.amount || "";
       amount.readOnly = true;
       amount.title = displayName(pooja) || "";
+      recomputeQuantity(pageById("orders") || { kind: "incomeEntries", sourcePageId: "poojas", columns: [{ role: "item", key: "poojaId" }] }, o);
+      const qty = document.createElement("input");
+      qty.type = "text";
+      qty.readOnly = true;
+      qty.value = o.quantity === "" || o.quantity == null ? "" : o.quantity;
       const name = document.createElement("input");
       name.value = personLabel(o.name || "");
       name.addEventListener("input", () => {
@@ -1486,8 +1755,8 @@
         if (!row) return;
         row.nakshathra = id;
         scheduleSave();
-      });
-      const pay = combo(namesToOptions(meta.paymentModes || ["Cash", "Bank", "UPI", "Cheque"]), o.paymentMode || "Cash", (id) => {
+      }, { allowEmpty: true, emptyLabel: "" });
+      const pay = combo(paymentOptions(), o.paymentMode || "Cash", (id) => {
         const row = liveOrder(o.id);
         if (!row) return;
         row.paymentMode = id;
@@ -1514,15 +1783,29 @@
         c.appendChild(n);
         return c;
       };
+      const extraCells = [];
+      ((pageById("orders") || {}).columns || []).filter((c) => !c.locked).forEach((c) => {
+        const inp = document.createElement("input");
+        inp.value = o[c.key] || "";
+        inp.addEventListener("input", () => {
+          const row = liveOrder(o.id);
+          if (!row) return;
+          row[c.key] = inp.value;
+          scheduleSave();
+        });
+        extraCells.push(td(inp));
+      });
       tr.append(
         td(date),
         td(poojaCombo),
         td(periodCell(o, pooja)),
+        td(qty),
         td(amount),
         td(name),
         td(nak),
         td(pay),
         td(ref),
+        ...extraCells,
         td(del)
       );
       body.appendChild(tr);
@@ -1532,6 +1815,14 @@
 
   function renderExpenses() {
     hideCombo();
+    const head = $("expense-head");
+    if (head) {
+      const extras = ((pageById("expenses") || {}).columns || []).filter((c) => !c.locked).map((c) => c.label || c.key);
+      head.innerHTML = `<tr>
+        <th data-i18n="colDate">Date</th><th data-i18n="colExpense">Expense</th><th data-i18n="qty">Qty</th>
+        <th data-i18n="colAmount">Amount</th><th data-i18n="colPerson">Person</th><th data-i18n="colRemarks">Remarks</th>
+        <th data-i18n="colPayment">Payment</th>${extras.map((x) => `<th>${x}</th>`).join("")}<th></th></tr>`;
+    }
     const body = $("expense-body");
     body.innerHTML = "";
     const opts = (state.expenseItems || []).map(itemOption);
@@ -1545,6 +1836,7 @@
         const row = liveExpense(e.id);
         if (!row) return;
         row.date = date.value;
+        expandRangeToIncludeDate(row.date);
         scheduleSave();
         if (!expenseVisible(row)) renderExpenses();
       });
@@ -1572,8 +1864,15 @@
         const row = liveExpense(e.id);
         if (!row) return;
         row.amount = Number(amount.value || 0);
+        recomputeQuantity(pageById("expenses") || { kind: "expenseEntries", sourcePageId: "expenseItems", columns: [{ role: "item", key: "itemId" }] }, row);
+        qty.value = row.quantity === "" || row.quantity == null ? "" : row.quantity;
         scheduleSave();
       });
+      recomputeQuantity(pageById("expenses") || { kind: "expenseEntries", sourcePageId: "expenseItems", columns: [{ role: "item", key: "itemId" }] }, e);
+      const qty = document.createElement("input");
+      qty.type = "text";
+      qty.readOnly = true;
+      qty.value = e.quantity === "" || e.quantity == null ? "" : e.quantity;
       const person = document.createElement("input");
       person.value = personLabel(e.person || "");
       person.addEventListener("input", () => {
@@ -1602,7 +1901,7 @@
         row.remarks = remarks.value.trim();
         scheduleSave();
       });
-      const pay = combo(namesToOptions(meta.paymentModes || ["Cash", "Bank", "UPI", "Cheque"]), e.paymentMode || "Cash", (id) => {
+      const pay = combo(paymentOptions(), e.paymentMode || "Cash", (id) => {
         const row = liveExpense(e.id);
         if (!row) return;
         row.paymentMode = id;
@@ -1621,7 +1920,19 @@
         c.appendChild(n);
         return c;
       };
-      tr.append(td(date), td(comboEl), td(amount), td(person), td(remarks), td(pay), td(del));
+      const extraCells = [];
+      ((pageById("expenses") || {}).columns || []).filter((c) => !c.locked).forEach((c) => {
+        const inp = document.createElement("input");
+        inp.value = e[c.key] || "";
+        inp.addEventListener("input", () => {
+          const row = liveExpense(e.id);
+          if (!row) return;
+          row[c.key] = inp.value;
+          scheduleSave();
+        });
+        extraCells.push(td(inp));
+      });
+      tr.append(td(date), td(comboEl), td(qty), td(amount), td(person), td(remarks), td(pay), ...extraCells, td(del));
       body.appendChild(tr);
     });
   }
@@ -1637,120 +1948,66 @@
     );
   }
 
+
+  function ensurePivotPeriodRange() {
+    if (!filters.periodFrom) filters.periodFrom = periodFrom() || defaultViewDate();
+    if (!filters.periodTo) filters.periodTo = periodTo() || filters.periodFrom || defaultViewDate();
+    if (filters.periodFrom && filters.periodTo && filters.periodTo < filters.periodFrom) {
+      filters.periodTo = filters.periodFrom;
+    }
+    const fromEl = $("pivot-period-from");
+    const toEl = $("pivot-period-to");
+    if (fromEl && fromEl.value !== filters.periodFrom) fromEl.value = filters.periodFrom || "";
+    if (toEl && toEl.value !== filters.periodTo) toEl.value = filters.periodTo || "";
+  }
+
+  function setPivotMode(mode) {
+    filters.pivotMode = mode === "yearly" || mode === "period" ? mode : "monthly";
+    const yearlyBtn = $("pivot-yearly");
+    const monthlyBtn = $("pivot-monthly");
+    const periodBtn = $("pivot-period");
+    if (yearlyBtn) yearlyBtn.classList.toggle("primary", filters.pivotMode === "yearly");
+    if (monthlyBtn) monthlyBtn.classList.toggle("primary", filters.pivotMode === "monthly");
+    if (periodBtn) periodBtn.classList.toggle("primary", filters.pivotMode === "period");
+    const yearView = $("pivot-year-view");
+    const monthView = $("pivot-month-view");
+    const periodView = $("pivot-period-view");
+    if (yearView) yearView.classList.toggle("hidden", filters.pivotMode !== "yearly");
+    if (monthView) monthView.classList.toggle("hidden", filters.pivotMode !== "monthly");
+    if (periodView) periodView.classList.toggle("hidden", filters.pivotMode !== "period");
+    if (filters.pivotMode === "period") ensurePivotPeriodRange();
+  }
+
   function renderPivots() {
     if (!state) return;
     hideCombo();
+    setPivotMode(filters.pivotMode || "monthly");
     const months = viewMonths().map((m) => ({ id: m, name: monthLabel(m) }));
     const periodLabel = $("fy-line").textContent || `${formatIso(periodFrom())} – ${formatIso(periodTo())}`;
     const years = periodLabel ? [{ id: periodLabel, name: periodLabel }] : [];
-    const poojas = (state.poojas || []).map(itemOption);
-    const items = (state.expenseItems || []).map(itemOption);
     if (!filters.month && months.length) filters.month = months[months.length - 1].id;
     if (!filters.year && years.length) filters.year = years[years.length - 1].id;
     if (months.length && !months.some((m) => m.id === filters.month)) filters.month = months[months.length - 1].id;
     if (years.length && !years.some((y) => y.id === filters.year)) filters.year = years[years.length - 1].id;
+    ensurePivotPeriodRange();
     mountFilter("flt-month", months, "month", false, renderMonthPivot);
     mountFilter("flt-year", years, "year", false, renderYearPivot);
-    mountFilter("flt-pooja", poojas, "pooja", true, renderMonthPivot);
-    mountFilter("flt-expense", items, "expense", true, renderMonthPivot);
-    mountFilter("flt-year-pooja", poojas, "yearPooja", true, renderYearPivot);
-    mountFilter("flt-year-expense", items, "yearExpense", true, renderYearPivot);
     renderMonthPivot();
     renderYearPivot();
+    renderPeriodPivot();
   }
 
-  function viewMonths() {
+  function viewMonthsInRange(df, dt) {
     const keys = new Set();
-    const df = periodFrom();
-    const dt = periodTo();
-    (state.orders || []).forEach((o) => {
-      if (inPeriod(o.date)) keys.add(o.date.slice(0, 7));
-    });
-    (state.expenses || []).forEach((e) => {
-      if (inPeriod(e.date)) keys.add(e.date.slice(0, 7));
-    });
+    datesWithRows(df, dt).forEach((d) => keys.add(d.slice(0, 7)));
     if (df) keys.add(df.slice(0, 7));
     return [...keys]
       .filter((k) => k.length === 7 && (!df || k >= df.slice(0, 7)) && (!dt || k <= dt.slice(0, 7)))
       .sort();
   }
 
-  function monthFlowInPeriod(ym) {
-    let cashIn = 0;
-    let cashOut = 0;
-    let bankIn = 0;
-    let bankOut = 0;
-    let income = 0;
-    let expense = 0;
-    (state.orders || []).forEach((o) => {
-      const d = (o.date || "").slice(0, 10);
-      if (d.slice(0, 7) !== ym || !inPeriod(d)) return;
-      const amt = Number(o.amount || 0);
-      income += amt;
-      if (isBankMode(o.paymentMode)) bankIn += amt;
-      else cashIn += amt;
-    });
-    (state.expenses || []).forEach((e) => {
-      const d = (e.date || "").slice(0, 10);
-      if (d.slice(0, 7) !== ym || !inPeriod(d)) return;
-      const amt = Number(e.amount || 0);
-      expense += amt;
-      if (isBankMode(e.paymentMode)) bankOut += amt;
-      else cashOut += amt;
-    });
-    return { cashIn, cashOut, bankIn, bankOut, income, expense };
-  }
-
-  function localMonthBox(ym) {
-    const df = periodFrom();
-    let asOf = df && ym === df.slice(0, 7) ? df : `${ym}-01`;
-    if (df && asOf < df) asOf = df;
-    const { cash, bank } = openingAt(asOf);
-    const f = monthFlowInPeriod(ym);
-    return {
-      openingCash: cash,
-      openingBank: bank,
-      openingTotal: cash + bank,
-      income: f.income,
-      expense: f.expense,
-      closingCash: cash + f.cashIn - f.cashOut,
-      closingBank: bank + f.bankIn - f.bankOut,
-      closingTotal: cash + f.cashIn - f.cashOut + bank + f.bankIn - f.bankOut,
-    };
-  }
-
-  function localPeriodBox() {
-    const { cash, bank } = openingAt(periodFrom());
-    let cashIn = 0;
-    let cashOut = 0;
-    let bankIn = 0;
-    let bankOut = 0;
-    let income = 0;
-    let expense = 0;
-    (state.orders || []).forEach((o) => {
-      if (!inPeriod(o.date)) return;
-      const amt = Number(o.amount || 0);
-      income += amt;
-      if (isBankMode(o.paymentMode)) bankIn += amt;
-      else cashIn += amt;
-    });
-    (state.expenses || []).forEach((e) => {
-      if (!inPeriod(e.date)) return;
-      const amt = Number(e.amount || 0);
-      expense += amt;
-      if (isBankMode(e.paymentMode)) bankOut += amt;
-      else cashOut += amt;
-    });
-    return {
-      openingCash: cash,
-      openingBank: bank,
-      openingTotal: cash + bank,
-      income,
-      expense,
-      closingCash: cash + cashIn - cashOut,
-      closingBank: bank + bankIn - bankOut,
-      closingTotal: cash + cashIn - cashOut + bank + bankIn - bankOut,
-    };
+  function viewMonths() {
+    return viewMonthsInRange(periodFrom(), periodTo());
   }
 
   function monthLabel(ym) {
@@ -1763,119 +2020,690 @@
     return Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 });
   }
 
-  function setBoxes(el, box, extraIncome, extraExpense) {
-    const income = extraIncome != null ? extraIncome : box.income;
-    const expense = extraExpense != null ? extraExpense : box.expense;
-    el.innerHTML = `
-      <div class="box"><h4>${t("opening")}</h4><div class="n">${money(box.openingTotal)}</div>
-        <small>${t("cash")} ${money(box.openingCash)} · ${t("bank")} ${money(box.openingBank)}</small></div>
-      <div class="box"><h4>${t("income")}</h4><div class="n">${money(income)}</div></div>
-      <div class="box"><h4>${t("expenses")}</h4><div class="n">${money(expense)}</div></div>
-      <div class="box green"><h4>${t("closing")}</h4><div class="n">${money(box.closingTotal)}</div>
-        <small>${t("cash")} ${money(box.closingCash)} · ${t("bank")} ${money(box.closingBank)}</small></div>`;
+  function accountLines(bal) {
+    return accountsList()
+      .map((a) => `${a.name} ${money(bal[a.id] || 0)}`)
+      .join(" · ");
   }
 
-  function fillTable(body, rows) {
-    body.innerHTML = rows
-      .map((r) => `<tr><td>${r[0]}</td><td>${r[1]}</td><td>${money(r[2])}</td></tr>`)
-      .join("") || `<tr><td colspan="3" class="muted">${t("noRows")}</td></tr>`;
+  function renderPivotBlockHtml(block, title) {
+    const inc = (block.incomePages || []).map((g) => {
+      const rows = (g.items || []).map((it) => `<tr><td>${it.name}</td><td>${it.count}</td><td>${money(it.amount)}</td></tr>`).join("");
+      return `<div class="pivot-group"><h4>${g.name} · ${g.count} · ${money(g.amount)}</h4>
+        <table><thead><tr><th>Item</th><th>${t("colCount") || "Count"}</th><th>${t("colAmount") || "Amount"}</th></tr></thead>
+        <tbody>${rows || `<tr><td colspan="3" class="muted">${t("noRows")}</td></tr>`}</tbody></table></div>`;
+    }).join("");
+    const exp = (block.expensePages || []).map((g) => {
+      const rows = (g.items || []).map((it) => `<tr><td>${it.name}</td><td>${it.count}</td><td>${money(it.amount)}</td></tr>`).join("");
+      return `<div class="pivot-group"><h4>${g.name} · ${g.count} · ${money(g.amount)}</h4>
+        <table><thead><tr><th>Item</th><th>${t("colCount") || "Count"}</th><th>${t("colAmount") || "Amount"}</th></tr></thead>
+        <tbody>${rows || `<tr><td colspan="3" class="muted">${t("noRows")}</td></tr>`}</tbody></table></div>`;
+    }).join("");
+    return `<div class="pivot-block">
+      <h3>${title || ""}</h3>
+      <div class="boxes">
+        <div class="box"><h4>${t("opening")}</h4><div class="n">${money(block.openingTotal)}</div><small>${accountLines(block.opening)}</small></div>
+        <div class="box"><h4>${t("income")}</h4><div class="n">${money(block.income)}</div></div>
+        <div class="box"><h4>${t("expenses")}</h4><div class="n">${money(block.expense)}</div></div>
+        <div class="box green"><h4>${t("closing")}</h4><div class="n">${money(block.closingTotal)}</div><small>${accountLines(block.closing)}</small></div>
+      </div>
+      <div class="split">
+        <div><h3>${t("income")}</h3>${inc || `<p class="muted">${t("noRows")}</p>`}</div>
+        <div><h3>${t("expenses")}</h3>${exp || `<p class="muted">${t("noRows")}</p>`}</div>
+      </div>
+    </div>`;
+  }
+
+  function monthBounds(ym) {
+    const [y, m] = ym.split("-").map(Number);
+    const last = new Date(y, m, 0).getDate();
+    return [`${ym}-01`, `${ym}-${String(last).padStart(2, "0")}`];
   }
 
   function renderMonthPivot() {
     if (!state) return;
+    const root = $("month-pivot-root");
+    if (!root) return;
     const ym = filters.month;
-    const pid = filters.pooja;
-    const eid = filters.expense;
-    if (!ym) {
-      $("month-boxes").innerHTML = "";
-      return;
+    if (!ym) { root.innerHTML = ""; return; }
+    const df = periodFrom();
+    const dt = periodTo();
+    const [ms, me] = monthBounds(ym);
+    const d0 = df && ms < df ? df : ms;
+    const d1 = dt && me > dt ? dt : me;
+    if (d1 < d0) { root.innerHTML = ""; return; }
+    const block = pivotBlock(d0, d1);
+    let html = renderPivotBlockHtml(block, monthLabel(ym));
+    const days = datesWithRows(d0, d1);
+    if (days.length) {
+      html += `<div class="pivot-days"><h3 class="pivot-section-title">${t("daysSection")}</h3>` + days.map((day) => {
+        return `<div class="pivot-day">${renderPivotBlockHtml(pivotBlock(day, day), formatIso(day) || day)}</div>`;
+      }).join("") + `</div>`;
     }
-    const box = localMonthBox(ym);
-    const incRows = [];
-    let incTotal = 0;
-    (state.poojas || []).forEach((p) => {
-      if (pid && p.id !== pid) return;
-      let amt = 0;
-      let cnt = 0;
-      (state.orders || []).forEach((o) => {
-        if (o.poojaId === p.id && (o.date || "").slice(0, 7) === ym && inPeriod(o.date)) {
-          amt += Number(o.amount || 0);
-          cnt += 1;
-        }
-      });
-      if (cnt) {
-        incRows.push([displayName(p), cnt, amt]);
-        incTotal += amt;
-      }
-    });
-    const expRows = [];
-    let expTotal = 0;
-    (state.expenseItems || []).forEach((it) => {
-      if (eid && it.id !== eid) return;
-      let amt = 0;
-      let cnt = 0;
-      (state.expenses || []).forEach((e) => {
-        if (e.itemId === it.id && (e.date || "").slice(0, 7) === ym && inPeriod(e.date)) {
-          amt += Number(e.amount || 0);
-          cnt += 1;
-        }
-      });
-      if (cnt) {
-        expRows.push([displayName(it), cnt, amt]);
-        expTotal += amt;
-      }
-    });
-    setBoxes($("month-boxes"), box, incTotal, expTotal);
-    fillTable($("month-income"), incRows);
-    fillTable($("month-expense"), expRows);
+    root.innerHTML = html;
   }
 
   function renderYearPivot() {
     if (!state) return;
-    const pid = filters.yearPooja;
-    const eid = filters.yearExpense;
-    const box = localPeriodBox();
-    const incRows = [];
-    let incTotal = 0;
-    (state.poojas || []).forEach((p) => {
-      if (pid && p.id !== pid) return;
-      let amt = 0;
-      let cnt = 0;
-      (state.orders || []).forEach((o) => {
-        if (o.poojaId === p.id && inPeriod(o.date)) {
-          amt += Number(o.amount || 0);
-          cnt += 1;
-        }
+    const root = $("year-pivot-root");
+    if (!root) return;
+    const df = periodFrom();
+    const dt = periodTo();
+    const block = pivotBlock(df, dt);
+    let html = renderPivotBlockHtml(block, $("fy-line").textContent || `${formatIso(df)} – ${formatIso(dt)}`);
+    const months = viewMonths();
+    if (months.length) {
+      html += `<div class="pivot-months"><h3 class="pivot-section-title">${t("monthsSection")}</h3>`;
+      months.forEach((ym) => {
+        const [ms, me] = monthBounds(ym);
+        const d0 = df && ms < df ? df : ms;
+        const d1 = dt && me > dt ? dt : me;
+        if (d1 < d0) return;
+        html += renderPivotBlockHtml(pivotBlock(d0, d1), monthLabel(ym));
       });
-      if (cnt) {
-        incRows.push([displayName(p), cnt, amt]);
-        incTotal += amt;
-      }
-    });
-    const expRows = [];
-    let expTotal = 0;
-    (state.expenseItems || []).forEach((it) => {
-      if (eid && it.id !== eid) return;
-      let amt = 0;
-      let cnt = 0;
-      (state.expenses || []).forEach((e) => {
-        if (e.itemId === it.id && inPeriod(e.date)) {
-          amt += Number(e.amount || 0);
-          cnt += 1;
-        }
+      html += `</div>`;
+    }
+    root.innerHTML = html;
+  }
+
+  function renderPeriodPivot() {
+    if (!state) return;
+    const root = $("period-pivot-root");
+    if (!root) return;
+    ensurePivotPeriodRange();
+    const df = (filters.periodFrom || "").slice(0, 10);
+    const dt = (filters.periodTo || "").slice(0, 10);
+    if (!df || !dt || dt < df) {
+      root.innerHTML = "";
+      return;
+    }
+    const block = pivotBlock(df, dt);
+    let html = renderPivotBlockHtml(block, `${formatIso(df)} – ${formatIso(dt)}`);
+    const months = viewMonthsInRange(df, dt);
+    if (months.length) {
+      html += `<div class="pivot-months"><h3 class="pivot-section-title">${t("monthsSection")}</h3>`;
+      months.forEach((ym) => {
+        const [ms, me] = monthBounds(ym);
+        const d0 = ms < df ? df : ms;
+        const d1 = me > dt ? dt : me;
+        if (d1 < d0) return;
+        html += renderPivotBlockHtml(pivotBlock(d0, d1), monthLabel(ym));
       });
-      if (cnt) {
-        expRows.push([displayName(it), cnt, amt]);
-        expTotal += amt;
+      html += `</div>`;
+    }
+    root.innerHTML = html;
+  }
+
+  function ensureStateExtras() {
+    if (!state.accounts) state.accounts = accountsList();
+    if (!state.paymentMethods) state.paymentMethods = paymentMethodsList();
+    if (!state.pages) state.pages = [];
+    if (!state.rows || typeof state.rows !== "object") state.rows = {};
+  }
+
+  function panelIdForPageId(pageId) {
+    if (pageId === "expenseItems") return "items";
+    return pageId;
+  }
+
+  function pageIdFromPanel(panelId) {
+    if (panelId === "items") return "expenseItems";
+    return panelId;
+  }
+
+  function pageDisplayName(page) {
+    if (!page) return "";
+    if (page.id === "poojas") return t("tabPoojas");
+    if (page.id === "expenseItems") return t("tabItems");
+    if (page.id === "orders") return t("tabOrders");
+    if (page.id === "expenses") return t("tabExpenses");
+    return page.name || page.id;
+  }
+
+  function isItemKind(kind) {
+    return kind === "incomeItems" || kind === "expenseItems";
+  }
+
+  function isEntryKind(kind) {
+    return kind === "incomeEntries" || kind === "expenseEntries";
+  }
+
+  function sectionForPanel(panelId) {
+    if (panelId === "accounts" || panelId === "payments") return "payments";
+    if (panelId === "pivots") return "pivots";
+    const page = pageById(pageIdFromPanel(panelId));
+    if (page) {
+      if (isItemKind(page.kind) || isEntryKind(page.kind)) {
+        return page.kind.startsWith("income") ? "income" : "expense";
       }
+    }
+    if (panelId === "poojas" || panelId === "orders") return "income";
+    if (panelId === "items" || panelId === "expenses") return "expense";
+    return activeSection || "income";
+  }
+
+  function buildPageGroups(section) {
+    if (section === "payments") {
+      return [
+        { id: "accounts", label: t("tabAccounts"), pages: [{ id: "accounts", name: t("tabAccounts"), kind: "accounts" }] },
+        { id: "payments", label: t("tabPayments"), pages: [{ id: "payments", name: t("tabPayments"), kind: "payments" }] },
+      ];
+    }
+    if (section === "pivots") return [];
+    const itemKind = section === "income" ? "incomeItems" : "expenseItems";
+    const entryKind = section === "income" ? "incomeEntries" : "expenseEntries";
+    const pages = (state && state.pages) || [];
+    const items = pages.filter((p) => p.kind === itemKind);
+    const entries = pages.filter((p) => p.kind === entryKind);
+    const used = new Set();
+    const groups = [];
+    items.forEach((item) => {
+      const linked = entries.filter((e) => e.sourcePageId === item.id);
+      linked.forEach((e) => used.add(e.id));
+      groups.push({
+        id: item.id,
+        label: pageDisplayName(item),
+        pages: [item, ...linked],
+      });
     });
-    setBoxes($("year-boxes"), box, incTotal, expTotal);
-    fillTable($("year-income"), incRows);
-    fillTable($("year-expense"), expRows);
+    entries.forEach((entry) => {
+      if (used.has(entry.id)) return;
+      groups.push({
+        id: "orphan:" + entry.id,
+        label: pageDisplayName(entry),
+        pages: [entry],
+      });
+    });
+    return groups;
+  }
+
+  function findGroupForPanel(section, panelId) {
+    const groups = buildPageGroups(section);
+    const pageId = pageIdFromPanel(panelId);
+    return groups.find((g) => g.pages.some((p) => p.id === pageId || panelIdForPageId(p.id) === panelId)) || groups[0] || null;
+  }
+
+  function showPanel(panelId) {
+    document.querySelectorAll(".panel").forEach((p) => p.classList.remove("on"));
+    const panel = document.getElementById("tab-" + panelId);
+    if (panel) panel.classList.add("on");
+    if (panelId === "pivots") renderPivots();
+  }
+
+  function renderNav() {
+    const sectionBar = $("section-bar");
+    const subHost = $("subtab-bar");
+    if (sectionBar) {
+      sectionBar.querySelectorAll("[data-section]").forEach((b) => {
+        b.classList.toggle("on", b.dataset.section === activeSection);
+      });
+    }
+    if (!subHost) return;
+    subHost.innerHTML = "";
+    if (activeSection === "pivots") {
+      subHost.classList.add("hidden");
+      return;
+    }
+    subHost.classList.remove("hidden");
+    const groups = buildPageGroups(activeSection);
+    if (!groups.length) return;
+
+    let group = groups.find((g) => g.id === activeGroup) || findGroupForPanel(activeSection, activeTab) || groups[0];
+    activeGroup = group.id;
+
+    const groupRow = document.createElement("div");
+    groupRow.className = "nav-groups";
+    groups.forEach((g) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "subtab" + (g.id === activeGroup ? " on" : "");
+      btn.dataset.group = g.id;
+      btn.textContent = g.label;
+      btn.addEventListener("click", () => switchGroup(g.id));
+      groupRow.appendChild(btn);
+    });
+    subHost.appendChild(groupRow);
+
+    group = groups.find((g) => g.id === activeGroup) || group;
+    if (group.pages.length > 1) {
+      const pageRow = document.createElement("div");
+      pageRow.className = "nav-pages";
+      group.pages.forEach((p) => {
+        const panelId = panelIdForPageId(p.id);
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "page-switch" + (panelId === activeTab ? " on" : "");
+        btn.dataset.tab = panelId;
+        const isItem = isItemKind(p.kind);
+        const isEntry = isEntryKind(p.kind);
+        if (isItem && group.pages.length === 2 && group.pages.some((x) => isEntryKind(x.kind))) {
+          btn.textContent = t("navItems");
+          btn.title = pageDisplayName(p);
+        } else if (isEntry && group.pages.filter((x) => isEntryKind(x.kind)).length === 1 && group.pages.some((x) => isItemKind(x.kind))) {
+          btn.textContent = t("navEntries");
+          btn.title = pageDisplayName(p);
+        } else {
+          btn.textContent = pageDisplayName(p);
+        }
+        btn.addEventListener("click", () => switchTab(panelId));
+        pageRow.appendChild(btn);
+      });
+      subHost.appendChild(pageRow);
+    }
+  }
+
+  function switchSection(section) {
+    activeSection = section;
+    if (section === "pivots") {
+      activeGroup = "";
+      activeTab = "pivots";
+      showPanel("pivots");
+      renderNav();
+      return;
+    }
+    const groups = buildPageGroups(section);
+    const current = groups.find((g) => g.id === activeGroup)
+      || findGroupForPanel(section, activeTab)
+      || groups[0];
+    if (!current) {
+      activeGroup = "";
+      renderNav();
+      return;
+    }
+    activeGroup = current.id;
+    const keep = current.pages.find((p) => panelIdForPageId(p.id) === activeTab);
+    const next = keep || current.pages.find((p) => isEntryKind(p.kind)) || current.pages[0];
+    activeTab = panelIdForPageId(next.id);
+    showPanel(activeTab);
+    renderNav();
+  }
+
+  function switchGroup(groupId) {
+    const groups = buildPageGroups(activeSection);
+    const group = groups.find((g) => g.id === groupId) || groups[0];
+    if (!group) return;
+    activeGroup = group.id;
+    const keep = group.pages.find((p) => panelIdForPageId(p.id) === activeTab);
+    const next = keep || group.pages.find((p) => isEntryKind(p.kind)) || group.pages[0];
+    activeTab = panelIdForPageId(next.id);
+    showPanel(activeTab);
+    renderNav();
+  }
+
+  function switchTab(tabId) {
+    activeTab = tabId;
+    activeSection = sectionForPanel(tabId);
+    const group = findGroupForPanel(activeSection, tabId);
+    if (group) activeGroup = group.id;
+    showPanel(tabId);
+    renderNav();
+  }
+
+  function renderAccounts() {
+    const body = $("account-body");
+    if (!body || !state) return;
+    body.innerHTML = "";
+    (state.accounts || []).forEach((acc) => {
+      const tr = document.createElement("tr");
+      const name = document.createElement("input");
+      name.value = acc.name || "";
+      name.addEventListener("change", () => {
+        acc.name = name.value.trim() || acc.name;
+        scheduleSave();
+        paintOpening();
+        renderPayments();
+        renderPivots();
+      });
+      const del = document.createElement("button");
+      del.className = "btn danger";
+      del.textContent = t("delete");
+      del.disabled = !!acc.locked;
+      del.addEventListener("click", () => {
+        if (acc.locked) return;
+        state.accounts = state.accounts.filter((a) => a.id !== acc.id);
+        scheduleSave();
+        renderAccounts();
+        paintOpening();
+        renderPivots();
+      });
+      const td = (n) => { const c = document.createElement("td"); c.appendChild(n); return c; };
+      tr.append(td(name), td(del));
+      body.appendChild(tr);
+    });
+  }
+
+  function renderPayments() {
+    const body = $("payment-body");
+    if (!body || !state) return;
+    hideCombo();
+    body.innerHTML = "";
+    const accOpts = accountsList().map((a) => ({ id: a.id, name: a.name || a.id }));
+    (state.paymentMethods || []).forEach((m) => {
+      const tr = document.createElement("tr");
+      const name = document.createElement("input");
+      name.value = m.name || "";
+      name.addEventListener("change", () => {
+        m.name = name.value.trim() || m.name;
+        scheduleSave();
+        renderOrders();
+        renderExpenses();
+        renderCustomPages();
+        renderPivots();
+      });
+      const acc = combo(accOpts, m.accountId || "bank", (id) => {
+        m.accountId = id;
+        scheduleSave();
+        paintOpening();
+        renderPivots();
+      });
+      const del = document.createElement("button");
+      del.className = "btn danger";
+      del.textContent = t("delete");
+      del.disabled = !!m.locked;
+      del.addEventListener("click", () => {
+        if (m.locked) return;
+        state.paymentMethods = state.paymentMethods.filter((x) => x.id !== m.id);
+        scheduleSave();
+        renderPayments();
+      });
+      const td = (n) => { const c = document.createElement("td"); c.appendChild(n); return c; };
+      tr.append(td(name), td(acc), td(del));
+      body.appendChild(tr);
+    });
+  }
+
+  function renderDynamicTabs() {
+    renderNav();
+  }
+
+  function renderCustomPages() {
+    const host = $("custom-panels");
+    if (!host || !state) return;
+    host.innerHTML = "";
+    (state.pages || []).forEach((page) => {
+      if (page.builtin || ["poojas", "expenseItems", "orders", "expenses"].includes(page.id)) return;
+      const section = document.createElement("section");
+      section.id = "tab-" + page.id;
+      section.className = "panel" + (activeTab === page.id ? " on" : "");
+      section.dataset.pageId = page.id;
+      const head = document.createElement("div");
+      head.className = "panel-head";
+      head.innerHTML = `<h2>${page.name || page.id}</h2>`;
+      const actions = document.createElement("div");
+      actions.className = "panel-actions";
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "btn";
+      editBtn.textContent = "Edit columns";
+      editBtn.addEventListener("click", () => openEditColumns(page.id));
+      const addBtn = document.createElement("button");
+      addBtn.type = "button";
+      addBtn.className = "btn primary";
+      addBtn.textContent = "+ Add";
+      addBtn.addEventListener("click", () => addCustomRow(page));
+      actions.append(editBtn, addBtn);
+      head.appendChild(actions);
+      const wrap = document.createElement("div");
+      wrap.className = "table-wrap";
+      const table = document.createElement("table");
+      const thead = document.createElement("thead");
+      const cols = page.columns || [];
+      thead.innerHTML = `<tr>${cols.map((c) => `<th>${c.label || c.key}</th>`).join("")}<th></th></tr>`;
+      const tbody = document.createElement("tbody");
+      const rows = pageRows(page);
+      const isItem = page.kind === "incomeItems" || page.kind === "expenseItems";
+      const isEntry = page.kind === "incomeEntries" || page.kind === "expenseEntries";
+      rows.forEach((row) => {
+        if (isEntry && !inView(row.date)) return;
+        const tr = document.createElement("tr");
+        cols.forEach((col) => {
+          const td = document.createElement("td");
+          if (col.role === "quantity" || col.readonly) {
+            if (isEntry) recomputeQuantity(page, row);
+            const inp = document.createElement("input");
+            inp.readOnly = true;
+            inp.value = row[col.key] == null ? "" : row[col.key];
+            td.appendChild(inp);
+          } else if (col.combo === "items") {
+            const opts = pageRows(page.sourcePageId || "").map(itemOption);
+            td.appendChild(combo(opts, row[col.key], (id) => {
+              row[col.key] = id;
+              const item = findItem(page.sourcePageId || "", id);
+              if (item && !item.variable) row.amount = Number(item.price || 0);
+              recomputeQuantity(page, row);
+              scheduleSave();
+              renderCustomPages();
+            }));
+          } else if (col.combo === "payment") {
+            td.appendChild(combo(paymentOptions(), row[col.key] || "Cash", (id) => {
+              row[col.key] = id;
+              scheduleSave();
+            }));
+          } else if (col.combo === "nakshathra") {
+            td.appendChild(combo(namesToOptions(meta.nakshathras || []), row[col.key] || "", (id) => {
+              row[col.key] = id;
+              scheduleSave();
+            }, { allowEmpty: true, emptyLabel: "" }));
+          } else if (col.role === "variable" || col.key === "variable" || col.key === "duplicatesAllowed") {
+            const inp = document.createElement("input");
+            inp.type = "checkbox";
+            inp.checked = !!row[col.key];
+            inp.addEventListener("change", () => {
+              row[col.key] = inp.checked;
+              scheduleSave();
+            });
+            td.appendChild(inp);
+          } else {
+            const inp = document.createElement("input");
+            if (col.role === "date" || col.key === "date") inp.type = "date";
+            else if (col.role === "price" || col.role === "amount" || col.key === "price" || col.key === "amount") {
+              inp.type = "number";
+              inp.step = "0.01";
+            }
+            let val = row[col.key];
+            if (col.role === "person") val = personLabel(val || "");
+            inp.value = val == null ? "" : val;
+            if (col.role === "amount" && isEntry) {
+              const item = findItem(page.sourcePageId || "", row[itemKeyForPage(page)]);
+              if (item && !item.variable) inp.readOnly = true;
+            }
+            inp.addEventListener("change", () => {
+              if (col.role === "person") commitPerson(row, col.key, inp.value.trim());
+              else if (inp.type === "number") row[col.key] = Number(inp.value || 0);
+              else if (col.role === "name" || col.key === "name") {
+                row.name = inp.value.trim();
+                row.nameMl = autoMl(row.name);
+              } else row[col.key] = inp.value;
+              if (isEntry && (col.role === "date" || col.key === "date")) expandRangeToIncludeDate(row.date);
+              if (isEntry && (col.role === "amount" || col.key === "amount")) recomputeQuantity(page, row);
+              scheduleSave();
+              if (isEntry) renderCustomPages();
+            });
+            td.appendChild(inp);
+          }
+          tr.appendChild(td);
+        });
+        const delTd = document.createElement("td");
+        const del = document.createElement("button");
+        del.className = "btn danger";
+        del.textContent = t("delete");
+        del.addEventListener("click", () => {
+          const list = pageRows(page).filter((r) => r.id !== row.id);
+          if (page.id === "poojas") state.poojas = list;
+          else if (page.id === "expenseItems") state.expenseItems = list;
+          else if (page.id === "orders") state.orders = list;
+          else if (page.id === "expenses") state.expenses = list;
+          else state.rows[page.id] = list;
+          scheduleSave();
+          renderCustomPages();
+        });
+        delTd.appendChild(del);
+        tr.appendChild(delTd);
+        tbody.appendChild(tr);
+      });
+      table.append(thead, tbody);
+      wrap.appendChild(table);
+      section.append(head, wrap);
+      host.appendChild(section);
+    });
+  }
+
+  function addCustomRow(page) {
+    const rows = pageRows(page);
+    if (page.kind === "incomeItems" || page.kind === "expenseItems") {
+      rows.push({
+        id: uid(),
+        name: "New item",
+        nameMl: autoMl("New item"),
+        price: 0,
+        variable: true,
+        frequency: "one",
+        duplicatesAllowed: true,
+      });
+    } else {
+      const today = defaultViewDate();
+      const source = pageRows(page.sourcePageId || "");
+      const first = source[0];
+      const row = {
+        id: uid(),
+        date: today,
+        itemId: first ? first.id : "",
+        amount: first && !first.variable ? Number(first.price || 0) : 0,
+        name: "",
+        person: "",
+        nakshathra: "",
+        paymentMode: "Cash",
+        remarks: "",
+      };
+      recomputeQuantity(page, row);
+      rows.push(row);
+      expandRangeToIncludeDate(today);
+    }
+    scheduleSave();
+    renderCustomPages();
+  }
+
+  function openModal(title, bodyHtml, onOk) {
+    $("modal-title").textContent = title;
+    $("modal-body").innerHTML = bodyHtml;
+    $("modal").classList.remove("hidden");
+    modalAction = onOk;
+  }
+  function closeModal() {
+    $("modal").classList.add("hidden");
+    modalAction = null;
+  }
+
+  function openEditColumns(pageId) {
+    const page = pageById(pageId);
+    if (!page) return;
+    const extras = (page.columns || []).filter((c) => !c.locked);
+    const chips = extras.map((c) =>
+      `<span class="chip" data-key="${c.key}">${c.label || c.key}<button type="button" data-remove="${c.key}">×</button></span>`
+    ).join("");
+    openModal("Edit columns", `
+      <p class="muted">Locked basics stay. Add or remove extra text columns only.</p>
+      <div class="chip-row" id="col-chips">${chips || '<span class="muted">No extras</span>'}</div>
+      <label class="modal-field"><span>New column name</span><input id="new-col-name" type="text" /></label>
+      <button type="button" class="btn" id="btn-add-col">+ Add column</button>
+    `, () => {
+      scheduleSave();
+      renderAll();
+      closeModal();
+    });
+    const body = $("modal-body");
+    body.querySelector("#btn-add-col").addEventListener("click", () => {
+      const name = (body.querySelector("#new-col-name").value || "").trim();
+      if (!name) return;
+      const key = name.replace(/[^A-Za-z0-9]+/g, "_") || uid();
+      if ((page.columns || []).some((c) => c.key === key)) return;
+      page.columns = page.columns || [];
+      page.columns.push({ id: key, key, label: name, locked: false, role: "", combo: "", readonly: false });
+      body.querySelector("#new-col-name").value = "";
+      openEditColumns(pageId);
+    });
+    body.querySelectorAll("[data-remove]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.getAttribute("data-remove");
+        if (!confirm("Remove column " + key + "?")) return;
+        page.columns = (page.columns || []).filter((c) => c.key !== key);
+        pageRows(page).forEach((row) => { delete row[key]; });
+        openEditColumns(pageId);
+      });
+    });
+  }
+
+  function openAddPage() {
+    const itemPages = (state.pages || []).filter((p) => p.kind === "incomeItems" || p.kind === "expenseItems");
+    const opts = itemPages.map((p) => `<option value="${p.id}">${p.name}</option>`).join("");
+    openModal("Add page", `
+      <label class="modal-field"><span>Name</span><input id="new-page-name" type="text" /></label>
+      <label class="modal-field"><span>Type</span>
+        <select id="new-page-kind">
+          <option value="incomeItems">Income items</option>
+          <option value="expenseItems">Expense items</option>
+          <option value="incomeEntries">Income entries</option>
+          <option value="expenseEntries">Expense entries</option>
+        </select>
+      </label>
+      <label class="modal-field" id="source-wrap"><span>Source item page</span>
+        <select id="new-page-source">${opts}</select>
+      </label>
+    `, () => {
+      const name = ($("new-page-name").value || "").trim();
+      const kind = $("new-page-kind").value;
+      if (!name) return;
+      const id = name.replace(/[^A-Za-z0-9]+/g, "") || uid();
+      const page = {
+        id: id.charAt(0).toLowerCase() + id.slice(1),
+        name,
+        kind,
+        sheet: name.replace(/\s+/g, ""),
+        builtin: false,
+        sourcePageId: "",
+        columns: [],
+      };
+      if (kind === "incomeItems" || kind === "expenseItems") {
+        page.columns = [
+          { id: "name", key: "name", label: "Name", locked: true, role: "name" },
+          { id: "price", key: "price", label: "Price", locked: true, role: "price" },
+          { id: "variable", key: "variable", label: "Variable", locked: true, role: "variable" },
+        ];
+        if (kind === "incomeItems") {
+          page.columns.push(
+            { id: "frequency", key: "frequency", label: "Frequency", locked: true, role: "frequency", combo: "frequency" },
+            { id: "duplicatesAllowed", key: "duplicatesAllowed", label: "Duplicates allowed", locked: true, role: "duplicates" }
+          );
+        }
+      } else {
+        page.sourcePageId = $("new-page-source").value || "";
+        page.columns = [
+          { id: "date", key: "date", label: "Date", locked: true, role: "date" },
+          { id: "itemId", key: "itemId", label: "Item", locked: true, role: "item", combo: "items" },
+          { id: "quantity", key: "quantity", label: "Qty", locked: true, role: "quantity", readonly: true },
+          { id: "amount", key: "amount", label: "Amount", locked: true, role: "amount" },
+          { id: kind === "expenseEntries" ? "person" : "name", key: kind === "expenseEntries" ? "person" : "name", label: kind === "expenseEntries" ? "Person" : "Name", locked: true, role: "person" },
+          { id: "nakshathra", key: "nakshathra", label: "Nakshathra", locked: true, role: "nakshathra", combo: "nakshathra" },
+          { id: "paymentMode", key: "paymentMode", label: "Payment", locked: true, role: "payment", combo: "payment" },
+        ];
+        if (kind === "expenseEntries") {
+          page.columns.push({ id: "remarks", key: "remarks", label: "Remarks", locked: true, role: "remarks" });
+        }
+      }
+      if ((state.pages || []).some((p) => p.id === page.id)) page.id = page.id + uid().slice(0, 4);
+      state.pages.push(page);
+      state.rows[page.id] = [];
+      scheduleSave();
+      closeModal();
+      renderAll();
+      activeSection = page.kind.startsWith("income") ? "income" : "expense";
+      switchTab(panelIdForPageId(page.id));
+    });
   }
 
   function renderAll() {
     if (!state) return;
+    ensureStateExtras();
     ensureMlNames();
     applyI18n();
     $("set-from").value = state.settings.dateFrom || "";
@@ -1885,7 +2713,21 @@
     renderItems();
     renderOrders();
     renderExpenses();
+    renderCustomPages();
+    renderAccounts();
+    renderPayments();
     renderPivots();
+    if (!activeTab || !document.getElementById("tab-" + activeTab)) {
+      activeSection = "income";
+      activeTab = "poojas";
+      activeGroup = "poojas";
+    } else {
+      activeSection = sectionForPanel(activeTab);
+      const g = findGroupForPanel(activeSection, activeTab);
+      if (g) activeGroup = g.id;
+    }
+    showPanel(activeTab);
+    renderNav();
     mountLang();
     const err = orderSaveError();
     if (err) {
@@ -1900,14 +2742,44 @@
     renderAll();
   }
 
-  document.querySelectorAll(".tab").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      document.querySelectorAll(".tab").forEach((b) => b.classList.remove("on"));
-      document.querySelectorAll(".panel").forEach((p) => p.classList.remove("on"));
-      btn.classList.add("on");
-      document.getElementById("tab-" + btn.dataset.tab).classList.add("on");
-      if (btn.dataset.tab === "pivots") renderPivots();
+  const sectionBar = document.getElementById("section-bar");
+  if (sectionBar) {
+    sectionBar.addEventListener("click", (ev) => {
+      if (ev.target.closest("#btn-add-page")) return;
+      const btn = ev.target.closest("[data-section]");
+      if (!btn || !btn.dataset.section) return;
+      switchSection(btn.dataset.section);
     });
+  }
+  document.querySelectorAll("[data-edit-columns]").forEach((btn) => {
+    btn.addEventListener("click", () => openEditColumns(btn.getAttribute("data-edit-columns")));
+  });
+  $("btn-add-page").addEventListener("click", () => openAddPage());
+  $("add-account").addEventListener("click", () => {
+    const name = prompt("Account name");
+    if (!name) return;
+    const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-") || uid();
+    state.accounts.push({ id, name: name.trim(), locked: false });
+    scheduleSave();
+    renderAccounts();
+    paintOpening();
+  });
+  $("add-payment").addEventListener("click", () => {
+    const name = prompt("Payment method name");
+    if (!name) return;
+    state.paymentMethods.push({
+      id: name.trim(),
+      name: name.trim(),
+      accountId: "bank",
+      locked: false,
+    });
+    scheduleSave();
+    renderPayments();
+  });
+  $("modal-cancel").addEventListener("click", () => closeModal());
+  $("modal-ok").addEventListener("click", () => {
+    if (typeof modalAction === "function") modalAction();
+    else closeModal();
   });
 
   $("add-pooja").addEventListener("click", () => {
@@ -1945,6 +2817,7 @@
       refNumber: "",
       receiptNo: 0,
     });
+    expandRangeToIncludeDate(today);
     scheduleSave();
     renderOrders();
   });
@@ -1960,30 +2833,11 @@
       remarks: "",
       paymentMode: "Cash",
     });
+    expandRangeToIncludeDate(today);
     scheduleSave();
     renderExpenses();
   });
 
-  $("set-cash").addEventListener("change", () => {
-    if (!cashEditable()) {
-      paintOpening();
-      return;
-    }
-    setPeriodOpeningField("cash", $("set-cash").value);
-    scheduleSave();
-    paintOpening();
-    renderPivots();
-  });
-  $("set-bank").addEventListener("change", () => {
-    if (!bankEditable()) {
-      paintOpening();
-      return;
-    }
-    setPeriodOpeningField("bank", $("set-bank").value);
-    scheduleSave();
-    paintOpening();
-    renderPivots();
-  });
   ["set-from", "set-to"].forEach((id) => {
     $(id).addEventListener("change", () => {
       state.settings.dateFrom = $("set-from").value;
@@ -2097,17 +2951,31 @@
     upload($("file-open-another"), "/api/open-another");
   });
 
-  $("pivot-monthly").addEventListener("click", () => {
-    $("pivot-monthly").classList.add("primary");
-    $("pivot-yearly").classList.remove("primary");
-    $("pivot-month-view").classList.remove("hidden");
-    $("pivot-year-view").classList.add("hidden");
-  });
   $("pivot-yearly").addEventListener("click", () => {
-    $("pivot-yearly").classList.add("primary");
-    $("pivot-monthly").classList.remove("primary");
-    $("pivot-year-view").classList.remove("hidden");
-    $("pivot-month-view").classList.add("hidden");
+    setPivotMode("yearly");
+    renderYearPivot();
+  });
+  $("pivot-monthly").addEventListener("click", () => {
+    setPivotMode("monthly");
+    renderMonthPivot();
+  });
+  $("pivot-period").addEventListener("click", () => {
+    setPivotMode("period");
+    renderPeriodPivot();
+  });
+  ["pivot-period-from", "pivot-period-to"].forEach((id) => {
+    const el = $(id);
+    if (!el) return;
+    el.addEventListener("change", () => {
+      filters.periodFrom = ($("pivot-period-from").value || "").slice(0, 10);
+      filters.periodTo = ($("pivot-period-to").value || "").slice(0, 10);
+      if (filters.periodFrom && filters.periodTo && filters.periodTo < filters.periodFrom) {
+        if (id === "pivot-period-from") filters.periodTo = filters.periodFrom;
+        else filters.periodFrom = filters.periodTo;
+        ensurePivotPeriodRange();
+      }
+      renderPeriodPivot();
+    });
   });
 
   window.addEventListener("focus", async () => {
