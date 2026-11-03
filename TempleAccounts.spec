@@ -2,13 +2,17 @@
 
 from pathlib import Path
 
-APP_VERSION = Path("VERSION").read_text(encoding="utf-8").strip() or "1.0.0"
+import re
+_m = re.search(r'VERSION = "([^"]+)"', Path("app_version.py").read_text(encoding="utf-8"))
+if not _m:
+    raise SystemExit("app_version.py missing: run `python scripts/version.py stamp` on a release/X.Y.Z branch first")
+APP_VERSION = _m.group(1)
 
 a = Analysis(
     ['app.py'],
     pathex=[],
     binaries=[],
-    datas=[('web', 'web')],
+    datas=[('web', 'web'), ('config', 'config')],
     hiddenimports=['openpyxl.cell._writer'],
     hookspath=[],
     hooksconfig={},
@@ -28,7 +32,7 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    upx=False,
     console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,
@@ -41,7 +45,7 @@ coll = COLLECT(
     a.binaries,
     a.datas,
     strip=False,
-    upx=True,
+    upx=False,
     upx_exclude=[],
     name='TempleAccounts',
 )

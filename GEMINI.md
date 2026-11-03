@@ -1,7 +1,3 @@
 # Temple Accounts
 
-Follow **[AGENTS.md](AGENTS.md)**. Unlock codes: **AGENTS.md** → “Temple Unlock (any AI)”.
-
-```
-python3 scripts/make_unlock.py DEVICE_ID SECRET
-```
+Follow **[AGENTS.md](AGENTS.md)**. Licensing (offline Ed25519, public key only): **AGENTS.md** → “Licensing”. Never add a private key or secret.

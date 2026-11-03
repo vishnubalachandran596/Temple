@@ -20,14 +20,20 @@ if [ -f .venv/Scripts/activate ]; then
   # Git Bash on Windows
   source .venv/Scripts/activate
   ADD_DATA="web;web"
+  ADD_CONFIG="config;config"
 else
   source .venv/bin/activate
   ADD_DATA="web:web"
+  ADD_CONFIG="config:config"
 fi
 
 pip install -r requirements.txt
-pyinstaller --noconfirm --clean --onefile --noconsole --name TempleAccounts \
+python scripts/version.py stamp   # version comes from the release/X.Y.Z branch name
+python scripts/make_version_info.py version_info.txt
+# onedir (not onefile): onefile unpacks itself to a temp folder at every start, which antivirus engines flag.
+pyinstaller --noconfirm --clean --onedir --noconsole --name TempleAccounts \
+  --version-file version_info.txt \
   --hidden-import openpyxl.cell._writer \
-  --add-data "$ADD_DATA" app.py
-echo "Built dist/TempleAccounts.exe"
-echo "Copy the exe to a folder and double-click it. data/ is created beside the exe."
+  --add-data "$ADD_DATA" --add-data "$ADD_CONFIG" app.py
+echo "Built dist/TempleAccounts/ (TempleAccounts.exe plus its _internal folder)."
+echo "Keep the whole folder together; double-click TempleAccounts.exe inside it. data/ is created beside the exe."

@@ -2,11 +2,6 @@
 
 Read **[AGENTS.md](AGENTS.md)** before any change. That file is the source of truth for stack, architecture, guardrails, keys, and packaging.
 
-**Temple Unlock** (device ID + secret → unlock code): follow **AGENTS.md** → “Temple Unlock (any AI)”, or `.claude/agents/temple-unlock.md`.
+**Licensing** is offline Ed25519 (public key only in `config/licence_keys.json`). See **AGENTS.md** → “Licensing”. Never add a private key or shared secret to this repo. `python3 app.py --device-id` prints this computer's device ID.
 
-```
-python3 scripts/make_unlock.py DEVICE_ID SECRET
-python3 app.py --make-key DEVICE_ID SECRET
-```
-
-Do not invent Base64. Do not commit the secret.
+**CI rule:** GitHub Actions build from `release/**` branches and `release/*` tags only, never from `main`. See **AGENTS.md** → “Packaging and releases”.

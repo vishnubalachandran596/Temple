@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Temple Accounts</title>
-  <link rel="stylesheet" href="/styles.css?v=116" />
+  <link rel="stylesheet" href="/styles.css?v=108" />
 </head>
 <body>
   <div id="lock-screen" class="overlay hidden">
@@ -18,14 +18,23 @@
     <div class="card setup-card">
       <h1 data-i18n="activateTitle">Activate</h1>
       <p id="app-version" class="muted app-version"></p>
-      <p data-i18n="activateBody">Send this device ID. Concatenate it with your unlock key, then Base64. That key works only on this computer.</p>
+      <p id="licence-status" class="licence-status hidden"></p>
+      <p data-i18n="activateBody">Copy this device ID and paste it on the website under My licences. Paste the licence key you receive below. The key works only on this computer.</p>
       <p class="muted" data-i18n="deviceId">Device ID</p>
       <p id="device-id" class="device-id"></p>
-      <label><span data-i18n="activationKey">Activation key</span>
-        <input type="text" id="activate-key" autocomplete="off" spellcheck="false" />
+      <div class="setup-actions tight">
+        <button type="button" id="btn-copy-device" class="btn" data-i18n="copyId">Copy ID</button>
+        <a id="btn-buy" class="btn" href="https://www.vishnubalachandran.com/software/temple-accounts-billing" target="_blank" rel="noopener" data-i18n="buyLicence">Buy a licence</a>
+      </div>
+      <label><span data-i18n="activationKey">Licence key</span>
+        <textarea id="activate-key" rows="3" autocomplete="off" spellcheck="false"></textarea>
       </label>
       <div class="setup-actions">
-        <button type="button" id="btn-activate" class="btn primary" data-i18n="unlock">Unlock</button>
+        <button type="button" id="btn-activate" class="btn primary" data-i18n="unlock">Activate</button>
+        <label class="btn" for="file-licence"><span data-i18n="openLic">Open .lic file</span>
+          <input type="file" id="file-licence" accept=".lic,.txt,text/plain" hidden />
+        </label>
+        <button type="button" id="btn-licence-close" class="btn hidden" data-i18n="close">Close</button>
       </div>
       <p id="activate-error" class="error"></p>
     </div>
@@ -46,6 +55,106 @@
     </div>
   </div>
 
+  <div id="start-screen" class="overlay hidden">
+    <form class="card setup-card" id="start-form" autocomplete="off">
+      <h1 data-i18n="startTitle">Start</h1>
+      <p class="muted" data-i18n="startBody">Check these details, change anything that is wrong, then continue. You can edit them later from the header.</p>
+      <label><span data-i18n="startTemple">Temple name</span>
+        <input type="text" id="start-temple" spellcheck="false" />
+      </label>
+      <div class="start-row">
+        <label><span data-i18n="dateFrom">From</span>
+          <input type="date" id="start-from" required />
+        </label>
+        <label><span data-i18n="dateTo">To</span>
+          <input type="date" id="start-to" />
+        </label>
+      </div>
+      <div class="start-row">
+        <label><span data-i18n="openingCash">Opening cash</span>
+          <input type="number" id="start-cash" step="0.01" />
+        </label>
+        <label><span data-i18n="openingBank">Opening bank</span>
+          <input type="number" id="start-bank" step="0.01" />
+        </label>
+      </div>
+      <div class="setup-actions">
+        <button type="submit" class="btn primary" id="btn-start" data-i18n="startContinue">Continue</button>
+      </div>
+      <p id="start-error" class="error"></p>
+    </form>
+  </div>
+
+  <div id="busy-screen" class="busy hidden" role="alert" aria-live="assertive">
+    <div class="busy-box"><div class="spinner" aria-hidden="true"></div><p id="busy-text">Working…</p></div>
+  </div>
+
+  <div id="combine-screen" class="overlay hidden">
+    <div class="card combine-card" role="dialog" aria-modal="true" aria-labelledby="combine-title">
+      <h1 id="combine-title" data-i18n="combineData">Combine Data</h1>
+      <div id="combine-confirm">
+        <p data-i18n="combineBody">This combines a second Temple Accounts Excel file with the books open now: its orders and expenses are added to these. The two files must have the same date range and the same opening balances.</p>
+        <p class="redline" data-i18n="combineWarn">This action is not reversible. A backup is taken first, and the current state is saved before combining.</p>
+        <div class="setup-actions">
+          <button type="button" class="btn" id="combine-cancel" data-i18n="cancel">Cancel</button>
+          <label class="btn primary"><span data-i18n="combineChoose">Choose Excel and combine</span>
+            <input type="file" id="file-combine" accept=".xlsx" hidden />
+          </label>
+        </div>
+      </div>
+      <div id="combine-result" class="hidden">
+        <p id="combine-result-title" class="combine-result-title"></p>
+        <div id="combine-result-body"></div>
+        <div class="setup-actions"><button type="button" class="btn primary" id="combine-close" data-i18n="close">Close</button></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="apply-screen" class="overlay hidden">
+    <div class="card apply-card" role="dialog" aria-modal="true" aria-labelledby="apply-title">
+      <h1 id="apply-title">Apply to existing entries</h1>
+      <p id="apply-what" class="muted"></p>
+      <div class="start-row apply-range">
+        <label><span>From</span>
+          <input type="date" id="apply-from" />
+        </label>
+        <label><span>To</span>
+          <input type="date" id="apply-to" />
+        </label>
+      </div>
+      <label class="apply-check" id="apply-over-wrap">
+        <input type="checkbox" id="apply-over" />
+        <span>Also overwrite amounts edited by hand</span>
+      </label>
+      <p id="apply-preview" class="apply-preview" aria-live="polite"></p>
+      <div class="setup-actions">
+        <button type="button" class="btn" id="apply-cancel">Cancel</button>
+        <button type="button" class="btn primary" id="apply-go" disabled>Apply</button>
+      </div>
+      <p id="apply-error" class="error"></p>
+    </div>
+  </div>
+
+  <div id="upgrade-screen" class="overlay hidden" role="alert" aria-live="polite">
+    <div class="card upgrade-card">
+      <div class="upgrade-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+      <h1>Upgrading your data</h1>
+      <p class="muted" id="upgrade-body">Temple Accounts is moving your books to a faster, safer store. Your files are not changed. Please keep this window open.</p>
+      <div class="progress indeterminate" id="upgrade-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"><div id="upgrade-fill"></div></div>
+      <p class="muted upgrade-line"><span id="upgrade-count"></span> <span id="upgrade-step"></span></p>
+      <p id="upgrade-error" class="error"></p>
+    </div>
+  </div>
+
+  <div id="ml-kbd" class="kbd hidden" role="group" aria-label="Malayalam keyboard">
+    <div class="kbd-bar">
+      <span class="kbd-title" data-i18n="kbdTitle">Malayalam keyboard</span>
+      <span class="muted kbd-target" id="kbd-target"></span>
+      <button type="button" class="btn icon-btn" id="kbd-close" title="Close" aria-label="Close">×</button>
+    </div>
+    <div class="kbd-keys" id="kbd-keys"></div>
+  </div>
+
   <div id="app" class="hidden">
     <header class="top">
       <div class="top-brand">
@@ -57,7 +166,12 @@
         <label><span data-i18n="language">Language</span>
           <div id="flt-lang" class="combo-host"></div>
         </label>
-        <div id="opening-accounts" class="opening-accounts"></div>
+        <label><span data-i18n="openingCash">Opening cash</span>
+          <input type="number" id="set-cash" step="0.01" />
+        </label>
+        <label><span data-i18n="openingBank">Opening bank</span>
+          <input type="number" id="set-bank" step="0.01" />
+        </label>
         <label><span data-i18n="dateFrom">From</span>
           <input type="date" id="set-from" />
         </label>
@@ -67,6 +181,9 @@
       </div>
       <div class="header-actions">
         <span id="save-status" class="save-chip" aria-live="polite"></span>
+        <button type="button" id="btn-print" class="btn icon-btn" title="Print (Excel)" aria-label="Print (Excel)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M7 3h10v4H7V3zm-2 6h14a2 2 0 0 1 2 2v6h-4v4H7v-4H3v-6a2 2 0 0 1 2-2zm4 6v4h6v-4H9zm9-3.5a1 1 0 1 0 0 2 1 1 0 0 0 0-2z"/></svg>
+        </button>
         <button type="button" id="btn-export" class="btn icon-btn" title="Export" aria-label="Export">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 3v12.2l4.2-4.2 1.4 1.4L12 18.4 6.4 12.8l1.4-1.4L11 15.2V3h1zM5 19v2h14v-2H5z"/></svg>
         </button>
@@ -74,158 +191,309 @@
           <span data-i18n="openAnother">Open</span>
           <input type="file" id="file-open-another" accept=".xlsx" hidden />
         </label>
+        <button type="button" id="btn-combine" class="btn" data-i18n="combineData" title="Combine another Excel into these books">Combine Data</button>
+        <button type="button" id="btn-licence" class="btn" data-i18n="licenceBtn" title="Licence">Licence</button>
+        <button type="button" id="btn-ml-kbd" class="btn icon-btn" title="Malayalam keyboard" aria-label="Malayalam keyboard" aria-pressed="false">ക</button>
         <button type="button" id="btn-quit" class="btn icon-btn danger" title="Quit" aria-label="Quit">×</button>
       </div>
     </header>
     <div id="banner" class="banner hidden"></div>
-    <nav class="tabs" role="tablist" id="section-bar">
-      <button type="button" class="tab on" data-section="income" data-i18n="secIncome">Income</button>
-      <button type="button" class="tab" data-section="expense" data-i18n="secExpense">Expense</button>
-      <button type="button" class="tab" data-section="payments" data-i18n="secPayments">Payments</button>
-      <button type="button" class="tab" data-section="pivots" data-i18n="secPivots">Pivots</button>
-      <button type="button" class="btn tab-add" id="btn-add-page" title="Add page" data-i18n="addPage">+ Page</button>
+    <nav class="tabs" role="tablist">
+      <button type="button" class="tab on" data-tab="poojas" data-i18n="tabPoojas">Poojas</button>
+      <button type="button" class="tab" data-tab="items" data-i18n="tabItems">Expense items</button>
+      <button type="button" class="tab" data-tab="dtypes" data-i18n="tabDonationTypes">Donation types</button>
+      <button type="button" class="tab" data-tab="orders" data-i18n="tabOrders">Orders</button>
+      <button type="button" class="tab" data-tab="donations" data-i18n="tabDonations">Donations</button>
+      <button type="button" class="tab" data-tab="expenses" data-i18n="tabExpenses">Expenses</button>
+      <button type="button" class="tab" data-tab="pivots" data-i18n="tabPivots">Pivots</button>
     </nav>
-    <nav class="subtabs" role="tablist" id="subtab-bar" aria-label="Pages"></nav>
 
-    <section id="tab-poojas" class="panel on" data-page-id="poojas">
+    <section id="tab-poojas" class="panel on">
       <div class="panel-head">
         <h2 data-i18n="tabPoojas">Poojas</h2>
-        <div class="panel-actions">
-          <button type="button" class="btn" data-edit-columns="poojas">Edit columns</button>
-          <button type="button" class="btn primary" id="add-pooja" data-i18n="addPooja">+ Add pooja</button>
-        </div>
+        <button type="button" class="btn primary" id="add-pooja" data-i18n="addPooja">+ Add pooja</button>
       </div>
       <div class="table-wrap">
         <table>
-          <thead id="pooja-head"></thead>
+          <thead>
+            <tr>
+              <th data-i18n="colName">Name</th>
+              <th data-i18n="colFrequency">Frequency</th>
+              <th data-i18n="colPrice">Price</th>
+              <th data-i18n="colVariable">Variable</th>
+              <th data-i18n="colDuplicates">Duplicates allowed</th>
+              <th></th>
+            </tr>
+          </thead>
           <tbody id="pooja-body"></tbody>
         </table>
       </div>
     </section>
 
-    <section id="tab-items" class="panel" data-page-id="expenseItems">
+    <section id="tab-items" class="panel">
       <div class="panel-head">
         <h2 data-i18n="tabItems">Expense items</h2>
-        <div class="panel-actions">
-          <button type="button" class="btn" data-edit-columns="expenseItems">Edit columns</button>
-          <button type="button" class="btn primary" id="add-item" data-i18n="addItem">+ Add item</button>
-        </div>
+        <button type="button" class="btn primary" id="add-item" data-i18n="addItem">+ Add item</button>
       </div>
       <div class="table-wrap">
         <table>
-          <thead id="item-head"></thead>
+          <thead>
+            <tr>
+              <th data-i18n="colName">Name</th>
+              <th data-i18n="colPrice">Price</th>
+              <th data-i18n="colVariable">Variable</th>
+              <th></th>
+            </tr>
+          </thead>
           <tbody id="item-body"></tbody>
         </table>
       </div>
     </section>
 
-    <section id="tab-orders" class="panel" data-page-id="orders">
+    <section id="tab-dtypes" class="panel">
       <div class="panel-head">
-        <h2 data-i18n="tabOrders">Orders</h2>
-        <div class="panel-actions">
-          <button type="button" class="btn" data-edit-columns="orders">Edit columns</button>
-          <button type="button" class="btn primary" id="add-order" data-i18n="addOrder">+ Add order</button>
-        </div>
+        <h2 data-i18n="tabDonationTypes">Donation types</h2>
+        <button type="button" class="btn primary" id="add-dtype" data-i18n="addDonationType">+ Add donation type</button>
       </div>
       <div class="table-wrap">
         <table>
-          <thead id="order-head"></thead>
+          <thead>
+            <tr>
+              <th data-i18n="colName">Name</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="dtype-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="tab-orders" class="panel">
+      <div class="panel-head">
+        <h2 data-i18n="tabOrders">Orders</h2>
+        <div class="pivot-switch scope-switch" id="order-switch">
+          <button type="button" class="btn primary" data-view="daily" data-i18n="daily">Daily</button>
+          <button type="button" class="btn" data-view="monthly" data-i18n="monthly">Monthly</button>
+          <button type="button" class="btn" data-view="yearly" data-i18n="yearly">Yearly</button>
+        </div>
+        <div class="scope" id="order-scope"></div>
+        <div class="scope entry-filter" id="order-filter"></div>
+        <span class="muted scope-sum" id="order-summary"></span>
+        <button type="button" class="btn primary" id="add-order" data-i18n="addOrder">+ Add order</button>
+      </div>
+      <p class="muted scope-hint hidden" id="order-hint" data-i18n="addDailyOnly">Adding entries is only available in the Daily view.</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th data-i18n="colDate">Date</th>
+              <th data-i18n="colPooja">Pooja</th>
+              <th data-i18n="colPeriod">Period</th>
+              <th data-i18n="colAmount">Amount</th>
+              <th data-i18n="colName">Name</th>
+              <th data-i18n="colNakshathra">Nakshathra</th>
+              <th data-i18n="colPayment">Payment</th>
+              <th data-i18n="colRef">Ref (optional)</th>
+              <th></th>
+            </tr>
+          </thead>
           <tbody id="order-body"></tbody>
         </table>
       </div>
+      <div class="more-row hidden" id="order-more"><button type="button" class="btn" id="order-more-btn"></button></div>
     </section>
 
-    <section id="tab-expenses" class="panel" data-page-id="expenses">
+    <section id="tab-donations" class="panel">
       <div class="panel-head">
-        <h2 data-i18n="tabExpenses">Expenses</h2>
-        <div class="panel-actions">
-          <button type="button" class="btn" data-edit-columns="expenses">Edit columns</button>
-          <button type="button" class="btn primary" id="add-expense" data-i18n="addExpense">+ Add expense</button>
+        <h2 data-i18n="tabDonations">Donations</h2>
+        <div class="pivot-switch scope-switch" id="donation-switch">
+          <button type="button" class="btn primary" data-view="daily" data-i18n="daily">Daily</button>
+          <button type="button" class="btn" data-view="monthly" data-i18n="monthly">Monthly</button>
+          <button type="button" class="btn" data-view="yearly" data-i18n="yearly">Yearly</button>
         </div>
+        <div class="scope" id="donation-scope"></div>
+        <div class="scope entry-filter" id="donation-filter"></div>
+        <span class="muted scope-sum" id="donation-summary"></span>
+        <button type="button" class="btn primary" id="add-donation" data-i18n="addDonation">+ Add donation</button>
       </div>
+      <p class="muted scope-hint hidden" id="donation-hint" data-i18n="addDailyOnly">Adding entries is only available in the Daily view.</p>
       <div class="table-wrap">
         <table>
-          <thead id="expense-head"></thead>
+          <thead>
+            <tr>
+              <th data-i18n="colDate">Date</th>
+              <th data-i18n="colDonationType">Donation type</th>
+              <th data-i18n="colAmount">Amount</th>
+              <th data-i18n="colName">Name</th>
+              <th data-i18n="colNakshathra">Nakshathra</th>
+              <th data-i18n="colPayment">Payment</th>
+              <th data-i18n="colRef">Ref (optional)</th>
+              <th data-i18n="colRemarks">Remarks</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="donation-body"></tbody>
+        </table>
+      </div>
+      <div class="more-row hidden" id="donation-more"><button type="button" class="btn" id="donation-more-btn"></button></div>
+    </section>
+
+    <section id="tab-expenses" class="panel">
+      <div class="panel-head">
+        <h2 data-i18n="tabExpenses">Expenses</h2>
+        <div class="pivot-switch scope-switch" id="expense-switch">
+          <button type="button" class="btn primary" data-view="daily" data-i18n="daily">Daily</button>
+          <button type="button" class="btn" data-view="monthly" data-i18n="monthly">Monthly</button>
+          <button type="button" class="btn" data-view="yearly" data-i18n="yearly">Yearly</button>
+        </div>
+        <div class="scope" id="expense-scope"></div>
+        <div class="scope entry-filter" id="expense-filter"></div>
+        <span class="muted scope-sum" id="expense-summary"></span>
+        <button type="button" class="btn primary" id="add-expense" data-i18n="addExpense">+ Add expense</button>
+      </div>
+      <p class="muted scope-hint hidden" id="expense-hint" data-i18n="addDailyOnly">Adding entries is only available in the Daily view.</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th data-i18n="colDate">Date</th>
+              <th data-i18n="colExpense">Expense</th>
+              <th data-i18n="colAmount">Amount</th>
+              <th data-i18n="colPerson">Person</th>
+              <th data-i18n="colRemarks">Remarks</th>
+              <th data-i18n="colPayment">Payment</th>
+              <th></th>
+            </tr>
+          </thead>
           <tbody id="expense-body"></tbody>
         </table>
       </div>
-    </section>
-
-    <div id="custom-panels"></div>
-
-    <section id="tab-accounts" class="panel">
-      <div class="panel-head">
-        <h2 data-i18n="tabAccounts">Accounts</h2>
-        <button type="button" class="btn primary" id="add-account">+ Add account</button>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>Name</th><th></th></tr></thead>
-          <tbody id="account-body"></tbody>
-        </table>
-      </div>
-    </section>
-
-    <section id="tab-payments" class="panel">
-      <div class="panel-head">
-        <h2 data-i18n="tabPayments">Payment methods</h2>
-        <button type="button" class="btn primary" id="add-payment">+ Add method</button>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>Name</th><th>Account</th><th></th></tr></thead>
-          <tbody id="payment-body"></tbody>
-        </table>
-      </div>
+      <div class="more-row hidden" id="expense-more"><button type="button" class="btn" id="expense-more-btn"></button></div>
     </section>
 
     <section id="tab-pivots" class="panel">
       <div class="pivot-switch">
-        <button type="button" class="btn" id="pivot-yearly" data-i18n="yearly">Yearly</button>
+        <button type="button" class="btn" id="pivot-daily" data-i18n="daily">Daily</button>
         <button type="button" class="btn primary" id="pivot-monthly" data-i18n="monthly">Monthly</button>
-        <button type="button" class="btn" id="pivot-period" data-i18n="periodMode">Period</button>
+        <button type="button" class="btn" id="pivot-yearly" data-i18n="yearly">Yearly</button>
       </div>
-      <div id="pivot-year-view" class="hidden">
+      <div id="pivot-day-view" class="hidden">
         <div class="filters">
-          <label><span data-i18n="colYear">Year</span>
-            <div id="flt-year" class="combo-host"></div>
+          <label><span data-i18n="colDay">Day</span>
+            <div class="day-pick">
+              <button type="button" class="btn icon-btn" id="day-prev" title="Previous day" aria-label="Previous day">‹</button>
+              <div id="flt-day" class="combo-host"></div>
+              <button type="button" class="btn icon-btn" id="day-next" title="Next day" aria-label="Next day">›</button>
+            </div>
+          </label>
+          <label><span data-i18n="colPooja">Pooja</span>
+            <div id="flt-day-pooja" class="combo-host"></div>
+          </label>
+          <label><span data-i18n="colDonationType">Donation type</span>
+            <div id="flt-day-donation" class="combo-host"></div>
+          </label>
+          <label><span data-i18n="colExpense">Expense</span>
+            <div id="flt-day-expense" class="combo-host"></div>
           </label>
         </div>
-        <div id="year-pivot-root"></div>
+        <p id="day-empty" class="muted hidden" data-i18n="noDays">No orders or expenses in this period.</p>
+        <div class="boxes" id="day-boxes"></div>
+        <h3><span data-i18n="tabOrders">Orders</span> <span class="muted" id="day-order-count"></span></h3>
+        <div class="day-table">
+          <table>
+            <thead>
+              <tr>
+                <th data-i18n="colReceipt">Receipt</th>
+                <th data-i18n="colPooja">Pooja</th>
+                <th data-i18n="colPeriod">Period</th>
+                <th data-i18n="colName">Name</th>
+                <th data-i18n="colNakshathra">Nakshathra</th>
+                <th data-i18n="colPayment">Payment</th>
+                <th data-i18n="colAmount">Amount</th>
+              </tr>
+            </thead>
+            <tbody id="day-orders"></tbody>
+          </table>
+        </div>
+        <h3><span data-i18n="tabExpenses">Expenses</span> <span class="muted" id="day-expense-count"></span></h3>
+        <div class="day-table">
+          <table>
+            <thead>
+              <tr>
+                <th data-i18n="colExpense">Expense</th>
+                <th data-i18n="colPerson">Person</th>
+                <th data-i18n="colRemarks">Remarks</th>
+                <th data-i18n="colPayment">Payment</th>
+                <th data-i18n="colAmount">Amount</th>
+              </tr>
+            </thead>
+            <tbody id="day-expenses"></tbody>
+          </table>
+        </div>
+        <div class="boxes" id="day-closing"></div>
       </div>
       <div id="pivot-month-view">
         <div class="filters">
           <label><span data-i18n="colMonth">Month</span>
             <div id="flt-month" class="combo-host"></div>
           </label>
+          <label><span data-i18n="colPooja">Pooja</span>
+            <div id="flt-pooja" class="combo-host"></div>
+          </label>
+          <label><span data-i18n="colDonationType">Donation type</span>
+            <div id="flt-donation" class="combo-host"></div>
+          </label>
+          <label><span data-i18n="colExpense">Expense</span>
+            <div id="flt-expense" class="combo-host"></div>
+          </label>
         </div>
-        <div id="month-pivot-root"></div>
+        <div class="boxes" id="month-boxes"></div>
+        <div class="split">
+          <div>
+            <h3 data-i18n="income">Income</h3>
+            <table><thead><tr><th data-i18n="colPooja">Pooja</th><th data-i18n="colCount">Count</th><th data-i18n="colAmount">Amount</th></tr></thead><tbody id="month-income"></tbody></table>
+            <h3 data-i18n="tabDonations">Donations</h3>
+            <table><thead><tr><th data-i18n="colDonationType">Donation type</th><th data-i18n="colCount">Count</th><th data-i18n="colAmount">Amount</th></tr></thead><tbody id="month-donations"></tbody></table>
+          </div>
+          <div>
+            <h3 data-i18n="expenses">Expenses</h3>
+            <table><thead><tr><th data-i18n="colExpense">Expense</th><th data-i18n="colCount">Count</th><th data-i18n="colAmount">Amount</th></tr></thead><tbody id="month-expense"></tbody></table>
+          </div>
+        </div>
+        <div class="boxes" id="month-closing"></div>
       </div>
-      <div id="pivot-period-view" class="hidden">
+      <div id="pivot-year-view" class="hidden">
         <div class="filters">
-          <label><span data-i18n="dateFrom">From</span>
-            <input type="date" id="pivot-period-from" />
+          <label><span data-i18n="colYear">Year</span>
+            <div id="flt-year" class="combo-host"></div>
           </label>
-          <label><span data-i18n="dateTo">To</span>
-            <input type="date" id="pivot-period-to" />
+          <label><span data-i18n="colPooja">Pooja</span>
+            <div id="flt-year-pooja" class="combo-host"></div>
+          </label>
+          <label><span data-i18n="colDonationType">Donation type</span>
+            <div id="flt-year-donation" class="combo-host"></div>
+          </label>
+          <label><span data-i18n="colExpense">Expense</span>
+            <div id="flt-year-expense" class="combo-host"></div>
           </label>
         </div>
-        <div id="period-pivot-root"></div>
+        <div class="boxes" id="year-boxes"></div>
+        <div class="split">
+          <div>
+            <h3 data-i18n="income">Income</h3>
+            <table><thead><tr><th data-i18n="colPooja">Pooja</th><th data-i18n="colCount">Count</th><th data-i18n="colAmount">Amount</th></tr></thead><tbody id="year-income"></tbody></table>
+            <h3 data-i18n="tabDonations">Donations</h3>
+            <table><thead><tr><th data-i18n="colDonationType">Donation type</th><th data-i18n="colCount">Count</th><th data-i18n="colAmount">Amount</th></tr></thead><tbody id="year-donations"></tbody></table>
+          </div>
+          <div>
+            <h3 data-i18n="expenses">Expenses</h3>
+            <table><thead><tr><th data-i18n="colExpense">Expense</th><th data-i18n="colCount">Count</th><th data-i18n="colAmount">Amount</th></tr></thead><tbody id="year-expense"></tbody></table>
+          </div>
+        </div>
+        <div class="boxes" id="year-closing"></div>
       </div>
     </section>
   </div>
-
-  <div id="modal" class="overlay hidden">
-    <div class="card setup-card" id="modal-card">
-      <h2 id="modal-title"></h2>
-      <div id="modal-body"></div>
-      <div class="setup-actions">
-        <button type="button" class="btn" id="modal-cancel">Cancel</button>
-        <button type="button" class="btn primary" id="modal-ok">OK</button>
-      </div>
-    </div>
-  </div>
-
-  <script src="/app.js?v=116"></script>
+  <script src="/app.js?v=121"></script>
 </body>
 </html>

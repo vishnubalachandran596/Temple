@@ -220,6 +220,9 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
+# Generated at build time from the release branch/tag name
+app_version.py
+
 # Temple live data — devotee names, amounts, receipts (never commit)
 data/
 data/**
