@@ -78,6 +78,9 @@ KIND_EXPENSE_ENTRIES = "expenseEntries"
 PAGE_KINDS = (KIND_INCOME_ITEMS, KIND_EXPENSE_ITEMS, KIND_INCOME_ENTRIES, KIND_EXPENSE_ENTRIES)
 BUILTIN_PAGE_IDS = (PAGE_POOJAS, PAGE_EXPENSE_ITEMS, PAGE_DONATION_TYPES,
                     PAGE_ORDERS, PAGE_DONATIONS, PAGE_EXPENSES)
+# The two examples a new book starts with: pooja (items + entries) and expenses (items + entries).
+# Any other page, including donation types and donations, can be added or removed.
+EXAMPLE_PAGE_IDS = (PAGE_POOJAS, PAGE_EXPENSE_ITEMS, PAGE_ORDERS, PAGE_EXPENSES)
 # Builtin pages that keep their rows in the fixed SQLite tables (not in state["rows"]).
 _PAGE_STATE_KEY = {
     PAGE_POOJAS: "poojas", PAGE_EXPENSE_ITEMS: "expenseItems",
@@ -416,6 +419,14 @@ def parse_vocab(value: str, reverse: dict, allowed: list[str] | None = None, fal
 def default_ml_name(en: str) -> str:
     en = (en or "").strip()
     return NAME_ML.get(en) or transliterate_ml(en)
+
+
+def sheet_ml(stored, latin) -> str:
+    """Malayalam for a sheet cell: the stored spelling, or the standard spelling of the Latin name."""
+    ml = as_str(stored).strip()
+    if ml:
+        return ml
+    return default_ml_name(as_str(latin))
 
 
 def item_label(item: dict, lang: str) -> str:
@@ -812,10 +823,17 @@ def period_openings(settings: dict | None) -> dict:
         d = str(k).strip()[:10]
         if len(d) < 10 or not isinstance(v, dict):
             continue
-        out[d] = {
-            "cash": float(v.get("cash") or 0),
-            "bank": float(v.get("bank") or 0),
-        }
+        slot = {}
+        for key, amt in v.items():
+            aid = as_str(key)
+            if not aid:
+                continue
+            try:
+                slot[aid] = float(amt or 0)
+            except (TypeError, ValueError):
+                continue
+        if slot:
+            out[d] = slot
     return out
 
 
@@ -1060,12 +1078,11 @@ def _seed_page(pid, name, kind, sheet, source="") -> dict:
 
 
 def seed_pages() -> list:
+    """Pooja and expenses are the examples. Donation pages are not created until someone adds them."""
     return [
         _seed_page(PAGE_POOJAS, "Poojas", KIND_INCOME_ITEMS, "Poojas"),
         _seed_page(PAGE_EXPENSE_ITEMS, "Expense items", KIND_EXPENSE_ITEMS, "ExpenseItems"),
-        _seed_page(PAGE_DONATION_TYPES, "Donation types", KIND_INCOME_ITEMS, "DonationTypes"),
         _seed_page(PAGE_ORDERS, "Orders", KIND_INCOME_ENTRIES, "Orders", PAGE_POOJAS),
-        _seed_page(PAGE_DONATIONS, "Donations", KIND_INCOME_ENTRIES, "Donations", PAGE_DONATION_TYPES),
         _seed_page(PAGE_EXPENSES, "Expenses", KIND_EXPENSE_ENTRIES, "Expenses", PAGE_EXPENSE_ITEMS),
     ]
 
@@ -1155,8 +1172,23 @@ def normalize_accounts(raw) -> list:
     return out
 
 
+def resolve_account_id(account_id: str, accounts: list) -> str:
+    """Match an account by id or by name. Empty when nothing matches, so a custom
+    account is never silently folded into Bank."""
+    account_id = as_str(account_id)
+    if not account_id:
+        return ""
+    for a in accounts:
+        if a.get("id") == account_id:
+            return account_id
+    low = account_id.lower()
+    for a in accounts:
+        if as_str(a.get("id")).lower() == low or as_str(a.get("name")).lower() == low:
+            return a["id"]
+    return ""
+
+
 def normalize_payment_methods(raw, accounts: list) -> list:
-    acc_ids = {a["id"] for a in accounts}
     methods, seen = [], set()
     for m in (raw or []):
         if not isinstance(m, dict):
@@ -1166,8 +1198,8 @@ def normalize_payment_methods(raw, accounts: list) -> list:
         if not mid or mid in seen:
             continue
         seen.add(mid)
-        account_id = as_str(m.get("accountId") or "")
-        if account_id not in acc_ids:
+        account_id = resolve_account_id(m.get("accountId"), accounts)
+        if not account_id:
             account_id = ACC_CASH if mid == "Cash" or name == "Cash" else ACC_BANK
         locked = bool(m.get("locked")) or mid in PAYMENT_MODES
         methods.append({"id": mid, "name": name or mid, "accountId": account_id, "locked": locked})
@@ -1192,7 +1224,7 @@ def normalize_pages(raw) -> list:
         kind = as_str(p.get("kind") or "")
         if kind not in PAGE_KINDS:
             continue
-        builtin = bool(p.get("builtin")) or pid in BUILTIN_PAGE_IDS
+        builtin = pid in EXAMPLE_PAGE_IDS
         if pid in BUILTIN_PAGE_IDS:
             base_cols = builtin_page_columns(pid)
         elif kind in (KIND_INCOME_ITEMS, KIND_EXPENSE_ITEMS):
@@ -1219,8 +1251,9 @@ def normalize_pages(raw) -> list:
             ordered.append(cur)
         else:
             ordered.append(dict(seed))
+    have = {p["id"] for p in ordered}
     for p in pages:
-        if p["id"] not in BUILTIN_PAGE_IDS:
+        if p["id"] not in have:
             ordered.append(p)
     return ordered
 
@@ -1279,6 +1312,110 @@ def person_key_for_page(page: dict) -> str:
     if (page or {}).get("id") == PAGE_EXPENSES:
         return "person"
     return "name"
+
+
+def _serial_id(value) -> str:
+    """'1', '2', '3'… An alphanumeric id (i1Items, a hex uid) is not a serial."""
+    s = as_str(value).strip()
+    if not s.isdigit():
+        return ""
+    n = int(s)
+    if n < 1 or str(n) != s:
+        return ""
+    return s
+
+
+def _take_serial(used: set) -> str:
+    n = 1
+    while str(n) in used:
+        n += 1
+    used.add(str(n))
+    return str(n)
+
+
+def page_key(name: str, used: set) -> str:
+    """A page id in the same shape as poojas / expenseItems / orders. `used` is checked case-insensitively."""
+    base = re.sub(r"[^A-Za-z0-9]+", "", as_str(name))
+    if not base or base[:1].isdigit():
+        base = "p" + base
+    base = (base[:1].lower() + base[1:]) or "page"
+    folded = {as_str(u).lower() for u in used}
+    key = base
+    n = 2
+    while key.lower() in folded:
+        key = base + str(n)
+        n += 1
+    return key
+
+
+def assign_page_keys(state: dict) -> None:
+    """Custom page ids match the built-in ones (a name key, not 1, 2, 3). A numeric id is rebuilt from the name."""
+    pages = state.get("pages") or []
+    used = set(BUILTIN_PAGE_IDS)
+    for p in pages:
+        pid = as_str(p.get("id"))
+        if pid and not _serial_id(pid):
+            used.add(pid)
+        sheet = as_str(p.get("sheet"))
+        if sheet and not _serial_id(pid):
+            used.add(sheet)
+    page_map = {}
+    for p in pages:
+        pid = as_str(p.get("id"))
+        if not pid or pid in BUILTIN_PAGE_IDS or not _serial_id(pid):
+            continue
+        nid = page_key(p.get("name") or p.get("sheet") or "page", used)
+        used.add(nid)
+        page_map[pid] = nid
+        p["id"] = nid
+    if not page_map:
+        return
+    rows = state.get("rows") if isinstance(state.get("rows"), dict) else {}
+    state["rows"] = {page_map.get(pid, pid): bucket for pid, bucket in rows.items()}
+    for p in pages:
+        src = as_str(p.get("sourcePageId"))
+        if src in page_map:
+            p["sourcePageId"] = page_map[src]
+
+
+def assign_serial_ids(state: dict) -> None:
+    """Row ids on a custom page are 1, 2, 3…. Page ids stay name keys (poojas, i1Items, …)."""
+    assign_page_keys(state)
+    pages = state.get("pages") or []
+    rows = state.get("rows") if isinstance(state.get("rows"), dict) else {}
+    row_maps = {}
+    for p in pages:
+        if p.get("id") in BUILTIN_PAGE_IDS:
+            continue
+        bucket = [r for r in (rows.get(p["id"]) or []) if isinstance(r, dict)]
+        used = {sid for sid in (_serial_id(r.get("id")) for r in bucket) if sid}
+        seen = set()
+        mapping = {}
+        for r in bucket:
+            cur = _serial_id(r.get("id"))
+            if cur and cur not in seen:
+                seen.add(cur)
+                continue
+            old = as_str(r.get("id"))
+            nid = _take_serial(used)
+            seen.add(nid)
+            if old and old != nid and old not in seen:
+                mapping[old] = nid
+            r["id"] = nid
+        if mapping:
+            row_maps[p["id"]] = mapping
+    for p in pages:
+        if p.get("id") in BUILTIN_PAGE_IDS:
+            continue
+        if p.get("kind") not in (KIND_INCOME_ENTRIES, KIND_EXPENSE_ENTRIES):
+            continue
+        mapping = row_maps.get(as_str(p.get("sourcePageId"))) or {}
+        if not mapping:
+            continue
+        ikey = item_key_for_page(p)
+        for r in rows.get(p["id"]) or []:
+            if isinstance(r, dict) and as_str(r.get(ikey)) in mapping:
+                r[ikey] = mapping[as_str(r.get(ikey))]
 
 
 def find_item_on_page(state: dict, page_id: str, item_id: str):
@@ -1411,6 +1548,7 @@ def attach_pages_layer(s: dict, raw: dict) -> None:
                 r["paymentMode"] = as_str(r.get("paymentMode")) or "Cash"
         rows_out[pid] = clean
     s["rows"] = rows_out
+    assign_serial_ids(s)
     # Quantity on builtin entry rows (orders / donations / expenses).
     for o in s.get("orders") or []:
         o["quantity"] = _coerce_quantity(o.get("quantity"))
@@ -2072,10 +2210,6 @@ def apply_preview(state: dict, kind: str, master_id, date_from: str, date_to: st
 # ===== END ROW SNAPSHOTS =====
 
 
-def is_bank_mode(mode: str) -> bool:
-    return (mode or "") != "Cash"
-
-
 def months_in_data(state: dict) -> list[str]:
     keys = set()
     for o in income_rows(state):
@@ -2103,27 +2237,54 @@ def years_in_data(state: dict) -> list[str]:
     return sorted(years)
 
 
+def money_rows(state: dict) -> list:
+    """Every income row (+1) and expense row (-1), including custom pages.
+    Builtin orders, donations and expenses are taken from their own lists once."""
+    out = [(o, 1) for o in income_rows(state)]
+    out += [(e, -1) for e in (state.get("expenses") or [])]
+    for page in entry_pages(state):
+        if page.get("id") in (PAGE_ORDERS, PAGE_DONATIONS, PAGE_EXPENSES):
+            continue
+        sign = 1 if page.get("kind") == KIND_INCOME_ENTRIES else -1
+        for row in page_rows(state, page):
+            if row.get("draft"):
+                continue
+            out.append((row, sign))
+    return out
+
+
+def channel_totals(state: dict, pred) -> tuple:
+    """cash in/out, bank in/out, income, expense, and the net of every other account.
+    A payment method linked to a third account is not added to Bank."""
+    cash_in = cash_out = bank_in = bank_out = income = expense = other = 0.0
+    for row, sign in money_rows(state):
+        d = (row.get("date") or "")[:10]
+        if len(d) < 10 or not pred(d):
+            continue
+        amt = float(row.get("amount") or 0)
+        if sign > 0:
+            income += amt
+        else:
+            expense += amt
+        acc = account_id_for_payment(state, row.get("paymentMode") or "Cash")
+        if acc == ACC_CASH:
+            if sign > 0:
+                cash_in += amt
+            else:
+                cash_out += amt
+        elif acc == ACC_BANK:
+            if sign > 0:
+                bank_in += amt
+            else:
+                bank_out += amt
+        else:
+            other += amt * sign
+    return cash_in, cash_out, bank_in, bank_out, income, expense, other
+
+
 def month_flow(state: dict, ym: str) -> tuple[float, float, float, float, float, float]:
-    cash_in = cash_out = bank_in = bank_out = 0.0
-    income = expense = 0.0
-    for o in income_rows(state):
-        if (o.get("date") or "")[:7] != ym:
-            continue
-        amt = float(o.get("amount") or 0)
-        income += amt
-        if is_bank_mode(o.get("paymentMode")):
-            bank_in += amt
-        else:
-            cash_in += amt
-    for e in state["expenses"]:
-        if (e.get("date") or "")[:7] != ym:
-            continue
-        amt = float(e.get("amount") or 0)
-        expense += amt
-        if is_bank_mode(e.get("paymentMode")):
-            bank_out += amt
-        else:
-            cash_out += amt
+    cash_in, cash_out, bank_in, bank_out, income, expense, _other = channel_totals(
+        state, lambda d: d[:7] == ym)
     return cash_in, cash_out, bank_in, bank_out, income, expense
 
 
@@ -2153,25 +2314,9 @@ def books_start(settings: dict | None) -> str:
 def apply_flow(state: dict, cash: float, bank: float, d_from: str, d_to: str) -> tuple[float, float]:
     if not d_from or not d_to or d_from >= d_to:
         return cash, bank
-    for o in income_rows(state):
-        d = (o.get("date") or "")[:10]
-        if len(d) < 10 or d < d_from or d >= d_to:
-            continue
-        amt = float(o.get("amount") or 0)
-        if is_bank_mode(o.get("paymentMode")):
-            bank += amt
-        else:
-            cash += amt
-    for e in state["expenses"]:
-        d = (e.get("date") or "")[:10]
-        if len(d) < 10 or d < d_from or d >= d_to:
-            continue
-        amt = float(e.get("amount") or 0)
-        if is_bank_mode(e.get("paymentMode")):
-            bank -= amt
-        else:
-            cash -= amt
-    return cash, bank
+    cash_in, cash_out, bank_in, bank_out, _income, _expense, _other = channel_totals(
+        state, lambda d: d_from <= d < d_to)
+    return cash + cash_in - cash_out, bank + bank_in - bank_out
 
 
 def opening_at(state: dict, as_of: str) -> tuple[float, float]:
@@ -2196,29 +2341,9 @@ def opening_at(state: dict, as_of: str) -> tuple[float, float]:
 
 
 def month_flow_in_period(state: dict, ym: str) -> tuple[float, float, float, float, float, float]:
-    cash_in = cash_out = bank_in = bank_out = 0.0
-    income = expense = 0.0
     st = state["settings"]
-    for o in income_rows(state):
-        d = (o.get("date") or "")[:10]
-        if len(d) < 10 or d[:7] != ym or not in_period(d, st):
-            continue
-        amt = float(o.get("amount") or 0)
-        income += amt
-        if is_bank_mode(o.get("paymentMode")):
-            bank_in += amt
-        else:
-            cash_in += amt
-    for e in state["expenses"]:
-        d = (e.get("date") or "")[:10]
-        if len(d) < 10 or d[:7] != ym or not in_period(d, st):
-            continue
-        amt = float(e.get("amount") or 0)
-        expense += amt
-        if is_bank_mode(e.get("paymentMode")):
-            bank_out += amt
-        else:
-            cash_out += amt
+    cash_in, cash_out, bank_in, bank_out, income, expense, _other = channel_totals(
+        state, lambda d: d[:7] == ym and in_period(d, st))
     return cash_in, cash_out, bank_in, bank_out, income, expense
 
 
@@ -2235,7 +2360,11 @@ def months_in_period(state: dict) -> list[str]:
     """Every month from From through the last order/expense in the period (no gaps)."""
     df, dt = period_dates(state["settings"])
     last = df[:7]
-    for rows in (income_rows(state), state["expenses"]):
+    lists = [income_rows(state), state["expenses"]]
+    for page in entry_pages(state):
+        if page.get("id") not in BUILTIN_PAGE_IDS:
+            lists.append(page_rows(state, page))
+    for rows in lists:
         for r in rows:
             d = (r.get("date") or "")[:10]
             if len(d) >= 10 and in_period(d, state["settings"]) and d[:7] > last:
@@ -2246,32 +2375,17 @@ def months_in_period(state: dict) -> list[str]:
 def period_boxes(state: dict) -> dict:
     df, _dt = period_dates(state["settings"])
     c, b = opening_at(state, df)
-    cash_in = cash_out = bank_in = bank_out = income = expense = 0.0
     st = state["settings"]
-    for o in income_rows(state):
-        if not in_period(o.get("date"), st):
-            continue
-        amt = float(o.get("amount") or 0)
-        income += amt
-        if is_bank_mode(o.get("paymentMode")):
-            bank_in += amt
-        else:
-            cash_in += amt
-    for e in state["expenses"]:
-        if not in_period(e.get("date"), st):
-            continue
-        amt = float(e.get("amount") or 0)
-        expense += amt
-        if is_bank_mode(e.get("paymentMode")):
-            bank_out += amt
-        else:
-            cash_out += amt
+    cash_in, cash_out, bank_in, bank_out, income, expense, other = channel_totals(
+        state, lambda d: in_period(d, st))
+    closing_cash = c + cash_in - cash_out
+    closing_bank = b + bank_in - bank_out
     return {
         "openingCash": c, "openingBank": b, "openingTotal": c + b,
         "income": income, "expense": expense,
-        "closingCash": c + cash_in - cash_out,
-        "closingBank": b + bank_in - bank_out,
-        "closingTotal": c + cash_in - cash_out + b + bank_in - bank_out,
+        "closingCash": closing_cash,
+        "closingBank": closing_bank,
+        "closingTotal": closing_cash + closing_bank + other,
     }
 
 
@@ -2835,6 +2949,65 @@ def save_xlsx_bytes(book: "XBook", lang: str = "en") -> bytes:
     return book.to_bytes()
 
 
+_SHEET_BAD = re.compile(r"[:\\/?*\[\]]")
+_PIVOT_HELPERS = {"Sl", "Year", "Month", "Weekday", "FinancialYear", "Account", "AccountName",
+                   "ItemName", "ItemNameMl", "nakshathraMl", "Count"}
+
+
+def ml_column_for(col: dict) -> str:
+    """The Malayalam companion column for a name, person or nakshathra column."""
+    key = as_str((col or {}).get("key"))
+    role = as_str((col or {}).get("role"))
+    if key == "person":
+        return "personMl"
+    if role in ("name", "person") or key == "name":
+        return "nameMl"
+    if role == "nakshathra" or key == "nakshathra":
+        return "nakshathraMl"
+    return ""
+
+
+def excel_sheet_title(name: str, used: set) -> str:
+    """A unique Excel tab name (31 characters, no \\ / ? * [ ] :)."""
+    raw = _SHEET_BAD.sub(" ", as_str(name))
+    raw = re.sub(r"\s+", " ", raw).strip()[:31].strip() or "Page"
+    title = raw
+    n = 2
+    while title.lower() in used:
+        suffix = " %d" % n
+        title = (raw[:31 - len(suffix)].rstrip() + suffix)[:31]
+        n += 1
+    used.add(title.lower())
+    return title
+
+
+def excel_table_name(prefix: str, raw: str, used: set) -> str:
+    base = re.sub(r"[^A-Za-z0-9]", "", as_str(raw)) or "Page"
+    if base[0].isdigit():
+        base = "T" + base
+    name = (prefix + base)[:40]
+    n = 2
+    while name.lower() in used:
+        name = (prefix + base)[:36] + str(n)
+        n += 1
+    used.add(name.lower())
+    return name
+
+
+def payment_account_name(state: dict, mode: str) -> str:
+    return account_name(state, account_id_for_payment(state, mode or "Cash"))
+
+
+def cash_or_bank_label(state: dict, mode: str) -> str:
+    """Excel helper. Cash and Bank stay those two words; any other account uses its name."""
+    acc = account_id_for_payment(state, mode or "Cash")
+    if acc == ACC_CASH:
+        return "Cash"
+    if acc == ACC_BANK:
+        return "Bank"
+    return payment_account_name(state, mode) or "Bank"
+
+
 # --- Workbook content ---------------------------------------------------------
 
 def person_view(name, ml, lang: str) -> str:
@@ -2874,7 +3047,7 @@ def build_workbook(state: dict, for_export: bool = False) -> "XBook":
     s_bold_gold_m = st("box", "gold", True, "money")
     s_bold_green_m = st("box", "green", True, "money")
     gold_fill = st(fill="gold", border=True)
-    note_gen = xl("AUTO-GENERATED. Do not edit this sheet. Edit Settings, Poojas, ExpenseItems, DonationTypes, Orders, Donations, Expenses only.", lang)
+    note_gen = xl("AUTO-GENERATED. Do not edit this sheet. Edit Settings, the page sheets, Accounts and PaymentMethods only.", lang)
 
     poojas, items = state["poojas"], state["expenseItems"]
     orders, expenses = state["orders"], state["expenses"]
@@ -2914,12 +3087,14 @@ def build_workbook(state: dict, for_export: bool = False) -> "XBook":
         return p.get("frequency") or "day"
 
     if for_export:
-        table(bk.sheet("Poojas"), ["id", "name", "frequency", "price", "variable", "duplicatesAllowed"],
-              [[p.get("id"), item_label(p, lang), pooja_freq(p), p.get("price"),
+        table(bk.sheet("Poojas"), ["id", "name", "nameMl", "frequency", "price", "variable", "duplicatesAllowed"],
+              [[p.get("id"), item_label(p, lang), sheet_ml(p.get("nameMl"), p.get("name")), pooja_freq(p), p.get("price"),
                 int(bool(p.get("variable"))), int(bool(p.get("duplicatesAllowed")))] for p in poojas])
-        table(bk.sheet("ExpenseItems"), ["id", "name", "price", "variable"],
-              [[e.get("id"), item_label(e, lang), e.get("price"), int(bool(e.get("variable")))] for e in items])
-        table(bk.sheet("DonationTypes"), ["id", "name"], [[t.get("id"), item_label(t, lang)] for t in dtypes])
+        table(bk.sheet("ExpenseItems"), ["id", "name", "nameMl", "price", "variable"],
+              [[e.get("id"), item_label(e, lang), sheet_ml(e.get("nameMl"), e.get("name")), e.get("price"),
+                int(bool(e.get("variable")))] for e in items])
+        table(bk.sheet("DonationTypes"), ["id", "name", "nameMl"],
+              [[t.get("id"), item_label(t, lang), sheet_ml(t.get("nameMl"), t.get("name"))] for t in dtypes])
     else:
         table(bk.sheet("Poojas"),
               ["id", "name", "nameEn", "nameMl", "frequency", "price", "variable", "duplicatesAllowed"],
@@ -2954,89 +3129,227 @@ def build_workbook(state: dict, for_export: bool = False) -> "XBook":
     # fields (Year, Month, Weekday, ...). Import reads columns by header name and ignores them.
     # The entry sheets list rows in the order of the books (e.g. a duplicate placed below its original), so
     # Open / Import / migration read them back in sheet order. (Transactions below is date-sorted.)
-    o_head = ["id", "date", "receiptNo", "poojaId", "poojaName", "periodStart", "periodEnd", "amount", "name",
-              "nakshathra", "paymentMode", "refNumber", "nameMl", "Year", "Month", "Weekday", "FinancialYear",
-              "CashOrBank", "Count", "poojaNameEn", "poojaNameMl", "frequency"]
+    o_head = ["Sl", "id", "date", "receiptNo", "poojaId", "poojaName", "periodStart", "periodEnd", "amount", "name",
+              "nakshathra", "paymentMode", "refNumber", "nameMl", "nakshathraMl", "Year", "Month", "Weekday",
+              "FinancialYear", "CashOrBank", "Count", "poojaNameEn", "poojaNameMl", "frequency", "Account", "Payment"]
     o_rows = []
-    for o in orders:
+    for n, o in enumerate(orders, start=1):
         d = o.get("date") or ""
         y, ym, wd, fy = day_parts(d)
-        o_rows.append([o.get("id"), d, o.get("receiptNo"), o.get("poojaId"), row_pooja_label(o, state, lang),
+        pen, pml = _snapshot_names("orders", o, state)
+        o_rows.append([n, o.get("id"), d, o.get("receiptNo"), o.get("poojaId"), row_pooja_label(o, state, lang),
                        o.get("periodStart"), o.get("periodEnd"), o.get("amount"),
                        person_view(o.get("name"), o.get("nameMl"), lang),
                        vocab_label(o.get("nakshathra") or "", NAKSH_ML, lang),
                        vocab_label(o.get("paymentMode") or "Cash", PAY_ML, lang), o.get("refNumber"),
-                       o.get("nameMl") or "", y, ym, wd, fy, "Bank" if is_bank_mode(o.get("paymentMode")) else "Cash", 1,
-                       *_snapshot_names("orders", o, state), row_frequency(o, state)])
+                       sheet_ml(o.get("nameMl"), o.get("name")), NAKSH_ML.get(as_str(o.get("nakshathra")), ""),
+                       y, ym, wd, fy, cash_or_bank_label(state, o.get("paymentMode")), 1,
+                       pen, sheet_ml(pml, pen), row_frequency(o, state),
+                       payment_account_name(state, o.get("paymentMode")),
+                       vocab_label(o.get("paymentMode") or "Cash", PAY_ML, lang)])
     sh = bk.sheet("Orders")
     table(sh, o_head, o_rows)
     sh.table = ("OrdersData", "A1:%s%d" % (col_letter(len(o_head)), 1 + max(len(o_rows), 1)), o_head)
     sh.autofilter = ""
 
-    d_head = ["id", "date", "receiptNo", "typeId", "typeName", "amount", "name", "nakshathra", "paymentMode", "refNumber", "remarks",
-              "nameMl", "Year", "Month", "Weekday", "FinancialYear", "CashOrBank", "Count", "typeNameEn", "typeNameMl"]
+    d_head = ["Sl", "id", "date", "receiptNo", "typeId", "typeName", "amount", "name", "nakshathra", "paymentMode",
+              "refNumber", "remarks", "nameMl", "nakshathraMl", "Year", "Month", "Weekday", "FinancialYear",
+              "CashOrBank", "Count", "typeNameEn", "typeNameMl", "Account", "Payment"]
     d_rows = []
-    for dn in donations:
+    for n, dn in enumerate(donations, start=1):
         d = dn.get("date") or ""
         y, ym, wd, fy = day_parts(d)
-        d_rows.append([dn.get("id"), d, dn.get("receiptNo"), dn.get("typeId"), row_type_label(dn, state, lang), dn.get("amount"),
-                       person_view(dn.get("name"), dn.get("nameMl"), lang),
+        ten, tml = _snapshot_names("donations", dn, state)
+        d_rows.append([n, dn.get("id"), d, dn.get("receiptNo"), dn.get("typeId"), row_type_label(dn, state, lang),
+                       dn.get("amount"), person_view(dn.get("name"), dn.get("nameMl"), lang),
                        vocab_label(dn.get("nakshathra") or "", NAKSH_ML, lang),
                        vocab_label(dn.get("paymentMode") or "Cash", PAY_ML, lang), dn.get("refNumber"),
-                       dn.get("remarks"), dn.get("nameMl") or "", y, ym, wd, fy,
-                       "Bank" if is_bank_mode(dn.get("paymentMode")) else "Cash", 1,
-                       *_snapshot_names("donations", dn, state)])
+                       dn.get("remarks"), sheet_ml(dn.get("nameMl"), dn.get("name")),
+                       NAKSH_ML.get(as_str(dn.get("nakshathra")), ""), y, ym, wd, fy,
+                       cash_or_bank_label(state, dn.get("paymentMode")), 1,
+                       ten, sheet_ml(tml, ten),
+                       payment_account_name(state, dn.get("paymentMode")),
+                       vocab_label(dn.get("paymentMode") or "Cash", PAY_ML, lang)])
     sh = bk.sheet("Donations")
     table(sh, d_head, d_rows)
     sh.table = ("DonationsData", "A1:%s%d" % (col_letter(len(d_head)), 1 + max(len(d_rows), 1)), d_head)
     sh.autofilter = ""
 
-    e_head = ["id", "date", "itemId", "itemName", "amount", "person", "remarks", "paymentMode", "personMl",
-              "Year", "Month", "Weekday", "FinancialYear", "CashOrBank", "Count", "itemNameEn", "itemNameMl"]
+    e_head = ["Sl", "id", "date", "itemId", "itemName", "amount", "person", "remarks", "paymentMode", "personMl",
+              "Year", "Month", "Weekday", "FinancialYear", "CashOrBank", "Count", "itemNameEn", "itemNameMl",
+              "Account", "Payment"]
     e_rows = []
-    for e in expenses:
+    for n, e in enumerate(expenses, start=1):
         d = e.get("date") or ""
         y, ym, wd, fy = day_parts(d)
-        e_rows.append([e.get("id"), d, e.get("itemId"), row_item_label(e, state, lang), e.get("amount"),
+        ien, iml = _snapshot_names("expenses", e, state)
+        e_rows.append([n, e.get("id"), d, e.get("itemId"), row_item_label(e, state, lang), e.get("amount"),
                        person_view(e.get("person"), e.get("personMl"), lang), e.get("remarks"),
-                       vocab_label(e.get("paymentMode") or "Cash", PAY_ML, lang), e.get("personMl") or "",
-                       y, ym, wd, fy, "Bank" if is_bank_mode(e.get("paymentMode")) else "Cash", 1,
-                       *_snapshot_names("expenses", e, state)])
+                       vocab_label(e.get("paymentMode") or "Cash", PAY_ML, lang),
+                       sheet_ml(e.get("personMl"), e.get("person")),
+                       y, ym, wd, fy, cash_or_bank_label(state, e.get("paymentMode")), 1,
+                       ien, sheet_ml(iml, ien),
+                       payment_account_name(state, e.get("paymentMode")),
+                       vocab_label(e.get("paymentMode") or "Cash", PAY_ML, lang)])
     sh = bk.sheet("Expenses")
     table(sh, e_head, e_rows)
     sh.table = ("ExpensesData", "A1:%s%d" % (col_letter(len(e_head)), 1 + max(len(e_rows), 1)), e_head)
     sh.autofilter = ""
 
-    # Transactions: one row per order (income) and expense, the source of the Day book pivot.
+    # Every page, account and payment method is a sheet. Builtin pages keep their
+    # historical tab names so an older workbook still opens. Custom pages use their
+    # own tab. PaymentMethods.accountId is the link to Accounts.
+    used_titles = {sh.title.lower() for sh in bk.sheets}
+    for reserved in ("Transactions", "Pivots", "Accounts", "PaymentMethods", "Pages", "Period summary"):
+        used_titles.add(reserved.lower())
+    if for_export:
+        for ym in months_in_period(state):
+            used_titles.add(month_label(ym, lang).lower())
+    table_names = set()
+
+    acc_rows = [[a.get("id"), a.get("name")] for a in (state.get("accounts") or [])]
+    sh = bk.sheet("Accounts")
+    table(sh, ["id", "name"], acc_rows, filterable=True)
+    method_rows = [[m.get("id"), m.get("name"), m.get("accountId"), account_name(state, m.get("accountId") or "")]
+                   for m in (state.get("paymentMethods") or [])]
+    sh = bk.sheet("PaymentMethods")
+    table(sh, ["id", "name", "accountId", "accountName"], method_rows, filterable=True)
+
+    custom_entry_pivots = []
+    written_tabs = {}
+    for page in state.get("pages") or []:
+        if page.get("id") in BUILTIN_PAGE_IDS:
+            continue
+        title = excel_sheet_title(page.get("sheet") or page.get("name") or page.get("id"), used_titles)
+        written_tabs[page.get("id")] = title
+        cols = page.get("columns") or []
+        keys, headers = [], ["Sl", "id"]
+        for c in cols:
+            key = as_str(c.get("key"))
+            if not key or key in keys or key == "id":
+                continue
+            keys.append(key)
+            headers.append(key)
+            mk = ml_column_for(c)
+            if mk and mk not in headers:
+                keys.append(mk)
+                headers.append(mk)
+        is_entry = page.get("kind") in (KIND_INCOME_ENTRIES, KIND_EXPENSE_ENTRIES)
+        is_item = page.get("kind") in (KIND_INCOME_ITEMS, KIND_EXPENSE_ITEMS)
+        if is_item and "nameMl" not in headers:
+            headers.append("nameMl")
+            keys.append("nameMl")
+        if is_entry:
+            for extra in ("ItemName", "ItemNameMl", "Account", "AccountName", "Year", "Month", "Weekday",
+                          "FinancialYear", "Count"):
+                if extra not in headers:
+                    headers.append(extra)
+        ikey = item_key_for_page(page)
+        source = {it.get("id"): it for it in page_rows(state, page.get("sourcePageId") or "")}
+        body = []
+        for row in page_rows(state, page):
+            if row.get("draft"):
+                continue
+            values = [len(body) + 1, row.get("id")]
+            for key in keys:
+                if key == "nakshathraMl":
+                    val = NAKSH_ML.get(as_str(row.get("nakshathra")), "")
+                elif key == "nameMl":
+                    val = sheet_ml(row.get("nameMl"), row.get("name") or row.get("person"))
+                elif key == "personMl":
+                    val = sheet_ml(row.get("personMl"), row.get("person"))
+                elif key.endswith("Ml"):
+                    val = sheet_ml(row.get(key), row.get(key[:-2]))
+                else:
+                    val = row.get(key)
+                if isinstance(val, bool) or key in ("variable", "duplicatesAllowed"):
+                    val = int(bool(val))
+                values.append("" if val is None else val)
+            if is_entry:
+                item = source.get(as_str(row.get(ikey))) or {}
+                d = as_str(row.get("date"))[:10]
+                y, ym, wd, fy = day_parts(d)
+                acc_id = account_id_for_payment(state, row.get("paymentMode") or "Cash")
+                values.extend([
+                    item_label(item, lang) if item else as_str(row.get(ikey)),
+                    sheet_ml(item.get("nameMl"), item.get("name")) if item else "",
+                    acc_id,
+                    account_name(state, acc_id),
+                    y, ym, wd, fy, 1,
+                ])
+            body.append(values)
+        sh = bk.sheet(title)
+        table(sh, headers, body)
+        tname = excel_table_name("Page", page.get("id") or title, table_names)
+        sh.table = (tname, "A1:%s%d" % (col_letter(len(headers)), 1 + max(len(body), 1)), headers)
+        sh.autofilter = ""
+        if is_entry and "date" in headers and "amount" in headers:
+            def ix(name, headers=headers):
+                return headers.index(name)
+            custom_entry_pivots.append({
+                "name": excel_table_name("", (page.get("name") or title) + "Pivot", table_names),
+                "source": tname, "headers": list(headers),
+                "rows": [ix("Year"), ix("Month"), ix("date")],
+                "pages": [ix("ItemName"), ix("AccountName")] + ([ix("paymentMode")] if "paymentMode" in headers else []),
+                "datas": [(ix("amount"), page.get("name") or "Amount", 4), (ix("Count"), "Count", 3)],
+            })
+
+    catalog = []
+    for p in state.get("pages") or []:
+        sheet = written_tabs.get(p.get("id")) or p.get("sheet") or ""
+        catalog.append([p.get("id"), p.get("name"), p.get("kind"), sheet,
+                        p.get("sourcePageId") or "", int(bool(p.get("builtin"))),
+                        json.dumps(p.get("columns") or [], ensure_ascii=False)])
+    sh = bk.sheet("Pages")
+    table(sh, ["id", "name", "kind", "sheet", "sourcePageId", "builtin", "columns"], catalog)
+
+    # Transactions: one row per entry on every entry page (builtin and custom). Account is the
+    # account the payment method posts to, not a cash/bank guess.
     t_head = ["Date", "Year", "Month", "Weekday", "FinancialYear", "Type", "Account", "Particular", "Income",
-              "Expense", "Net"]
+              "Expense", "Net", "Page", "Payment"]
     t_rows = []
-    for o in sorted_orders:
-        d = o.get("date") or ""
-        y, ym, wd, fy = day_parts(d)
-        amt = float(o.get("amount") or 0)
-        t_rows.append([d, y, ym, wd, fy, "Income", "Bank" if is_bank_mode(o.get("paymentMode")) else "Cash",
-                       row_pooja_label(o, state, lang), amt, 0, amt])
-    for dn in sorted_donations:
-        d = dn.get("date") or ""
-        y, ym, wd, fy = day_parts(d)
-        amt = float(dn.get("amount") or 0)
-        t_rows.append([d, y, ym, wd, fy, "Income", "Bank" if is_bank_mode(dn.get("paymentMode")) else "Cash",
-                       donation_particular(row_type_label(dn, state, lang), lang), amt, 0, amt])
-    for e in sorted_expenses:
-        d = e.get("date") or ""
-        y, ym, wd, fy = day_parts(d)
-        amt = float(e.get("amount") or 0)
-        t_rows.append([d, y, ym, wd, fy, "Expense", "Bank" if is_bank_mode(e.get("paymentMode")) else "Cash",
-                       row_item_label(e, state, lang), 0, amt, -amt])
+    def tx_row(page_name, kind_income, date, particular, amount, mode):
+        y, ym, wd, fy = day_parts(date)
+        amt = float(amount or 0)
+        income = amt if kind_income else 0
+        expense = 0 if kind_income else amt
+        t_rows.append([date, y, ym, wd, fy, "Income" if kind_income else "Expense",
+                       payment_account_name(state, mode), particular, income, expense,
+                       income - expense, page_name,
+                       vocab_label(mode or "Cash", PAY_ML, lang)])
+    orders_page = page_by_id(state, PAGE_ORDERS) or {}
+    donations_page = page_by_id(state, PAGE_DONATIONS) or {}
+    expenses_page = page_by_id(state, PAGE_EXPENSES) or {}
+    for o in orders:
+        tx_row(orders_page.get("name") or "Orders", True, o.get("date") or "",
+               row_pooja_label(o, state, lang), o.get("amount"), o.get("paymentMode"))
+    for dn in donations:
+        tx_row(donations_page.get("name") or "Donations", True, dn.get("date") or "",
+               donation_particular(row_type_label(dn, state, lang), lang), dn.get("amount"), dn.get("paymentMode"))
+    for e in expenses:
+        tx_row(expenses_page.get("name") or "Expenses", False, e.get("date") or "",
+               row_item_label(e, state, lang), e.get("amount"), e.get("paymentMode"))
+    for page in entry_pages(state):
+        if page.get("id") in BUILTIN_PAGE_IDS:
+            continue
+        ikey = item_key_for_page(page)
+        source = {it.get("id"): it for it in page_rows(state, page.get("sourcePageId") or "")}
+        income = page.get("kind") == KIND_INCOME_ENTRIES
+        for row in page_rows(state, page):
+            if row.get("draft"):
+                continue
+            item = source.get(as_str(row.get(ikey))) or {}
+            label = item_label(item, lang) if item else as_str(row.get(ikey))
+            tx_row(page.get("name") or page.get("id"), income, row.get("date") or "",
+                   label, row.get("amount"), row.get("paymentMode"))
     t_rows.sort(key=lambda r: r[0])
     sh = bk.sheet("Transactions")
     table(sh, t_head, t_rows)
     sh.table = ("TransactionsData", "A1:%s%d" % (col_letter(len(t_head)), 1 + max(len(t_rows), 1)), t_head)
     sh.autofilter = ""
 
-    # Pivots: three real Excel PivotTables over the three tables. Year > Month > Date rows expand
-    # and collapse (day, month and year level); the filters above each pivot narrow it further.
+    # Pivots: one table per builtin entry sheet, one per custom entry page, and a day book over
+    # every entry. Filters include the payment method and the account it posts to.
     sh = bk.sheet("Pivots")
     oc, ob = opening_at(state, state["settings"].get("dateFrom") or fy_start)
     sh.row(1, [xl("Excel PivotTables. Click + beside a year or month to open its days; use the filters above each table. Data > Refresh All after editing the data sheets.", lang)],
@@ -3053,24 +3366,30 @@ def build_workbook(state: dict, for_export: bool = False) -> "XBook":
     sh.pivots.append({
         "name": "OrdersPivot", "source": "OrdersData", "headers": o_head, "col": 1, "top": 5,
         "rows": [hix(o_head, "Year"), hix(o_head, "Month"), hix(o_head, "date")],
-        "pages": [hix(o_head, "poojaName"), hix(o_head, "CashOrBank"), hix(o_head, "FinancialYear")],
+        "pages": [hix(o_head, "poojaName"), hix(o_head, "Account"), hix(o_head, "Payment"), hix(o_head, "FinancialYear")],
         "datas": [(hix(o_head, "amount"), "Income", 4), (hix(o_head, "Count"), "Orders", 3)]})
     sh.pivots.append({
         "name": "ExpensesPivot", "source": "ExpensesData", "headers": e_head, "col": 6, "top": 5,
         "rows": [hix(e_head, "Year"), hix(e_head, "Month"), hix(e_head, "date")],
-        "pages": [hix(e_head, "itemName"), hix(e_head, "CashOrBank"), hix(e_head, "FinancialYear")],
+        "pages": [hix(e_head, "itemName"), hix(e_head, "Account"), hix(e_head, "Payment"), hix(e_head, "FinancialYear")],
         "datas": [(hix(e_head, "amount"), "Expenses", 4), (hix(e_head, "Count"), "Entries", 3)]})
     sh.pivots.append({
         "name": "DonationsPivot", "source": "DonationsData", "headers": d_head, "col": 15, "top": 5,
         "rows": [hix(d_head, "Year"), hix(d_head, "Month"), hix(d_head, "date")],
-        "pages": [hix(d_head, "typeName"), hix(d_head, "CashOrBank"), hix(d_head, "FinancialYear")],
+        "pages": [hix(d_head, "typeName"), hix(d_head, "Account"), hix(d_head, "Payment"), hix(d_head, "FinancialYear")],
         "datas": [(hix(d_head, "amount"), "Donations", 4), (hix(d_head, "Count"), "Count", 3)]})
     sh.pivots.append({
         "name": "DayBookPivot", "source": "TransactionsData", "headers": t_head, "col": 10, "top": 5,
         "rows": [hix(t_head, "Year"), hix(t_head, "Month"), hix(t_head, "Date")],
-        "pages": [hix(t_head, "Account"), hix(t_head, "Weekday"), hix(t_head, "FinancialYear")],
+        "pages": [hix(t_head, "Page"), hix(t_head, "Account"), hix(t_head, "Payment"), hix(t_head, "FinancialYear")],
         "datas": [(hix(t_head, "Income"), "Income total", 4), (hix(t_head, "Expense"), "Expense total", 4),
                   (hix(t_head, "Net"), "Net", 4)]})
+    col = 20
+    for pv in custom_entry_pivots:
+        pv["col"] = col
+        pv["top"] = 5
+        sh.pivots.append(pv)
+        col += 5
     if for_export:
         add_summary_sheets(bk, state, lang)
     return bk
@@ -3129,6 +3448,15 @@ def add_summary_sheets(bk: "XBook", state: dict, lang: str) -> None:
         orders = [o for o in state["orders"] if in_scope(o.get("date"))]
         dons = [d for d in (state.get("donations") or []) if in_scope(d.get("date"))]
         exps = [e for e in state["expenses"] if in_scope(e.get("date"))]
+        extra_income, extra_expense = [], []
+        for page in entry_pages(state):
+            if page.get("id") in BUILTIN_PAGE_IDS:
+                continue
+            got = [r for r in page_rows(state, page) if not r.get("draft") and in_scope(r.get("date"))]
+            if page.get("kind") == KIND_INCOME_ENTRIES:
+                extra_income.append((page, got))
+            else:
+                extra_expense.append((page, got))
         r = 5
         totals = {}
 
@@ -3147,33 +3475,82 @@ def add_summary_sheets(bk: "XBook", state: dict, lang: str) -> None:
             totals[key] = amount
             r += 2
 
+        def page_block(page, rows):
+            nonlocal r
+            sh.row(r, [(page.get("name") or page.get("id"), s_title)])
+            r += 1
+            sh.row(r, [xl("Item", lang), xl("Count", lang), xl("Amount", lang)], style=s_head)
+            ikey = item_key_for_page(page)
+            items = {it.get("id"): it for it in page_rows(state, page.get("sourcePageId") or "")}
+            groups = {}
+            for it in items.values():
+                groups[it.get("id")] = [item_label(it, lang), 0, 0.0]
+            amount = 0.0
+            for row in rows:
+                iid = as_str(row.get(ikey))
+                item = items.get(iid)
+                label = item_label(item, lang) if item else (iid or "—")
+                g = groups.setdefault(iid or "_", [label, 0, 0.0])
+                amt = float(row.get("amount") or 0)
+                g[1] += 1
+                g[2] += amt
+                amount += amt
+            for label, cnt, amt in groups.values():
+                r += 1
+                sh.row(r, [label, cnt, amt], styles=[s_cell, s_cell, s_money])
+            r += 1
+            sh.row(r, [xl("Total", lang), len(rows), amount], styles=[s_total, s_total, s_total_m])
+            r += 2
+            return amount
+
         block(xl("Income", lang), xl("Pooja", lang), "orders", orders, "orders")
         block(xl("Donations", lang), xl("Donation type", lang), "donations", dons, "donations")
-        income = totals["orders"] + totals["donations"]
+        extra_in = 0.0
+        for page, rows in extra_income:
+            extra_in += page_block(page, rows)
+        income = totals["orders"] + totals["donations"] + extra_in
         sh.row(r, [xl("Total income", lang), None, income], styles=[s_total, s_total, s_total_m])
         r += 2
         block(xl("Expenses", lang), xl("Expense", lang), "expenses", exps, "expenses")
+        extra_out = 0.0
+        for page, rows in extra_expense:
+            extra_out += page_block(page, rows)
         cash, bank = opening
-        for row in orders + dons:
-            amt = float(row.get("amount") or 0)
-            if is_bank_mode(row.get("paymentMode")):
+        other = {}
+
+        def post(row, sign):
+            nonlocal cash, bank
+            amt = float(row.get("amount") or 0) * sign
+            acc = account_id_for_payment(state, row.get("paymentMode") or "Cash")
+            if acc == ACC_CASH:
+                cash += amt
+            elif acc == ACC_BANK:
                 bank += amt
             else:
-                cash += amt
-        for e in exps:
-            amt = float(e.get("amount") or 0)
-            if is_bank_mode(e.get("paymentMode")):
-                bank -= amt
-            else:
-                cash -= amt
-        sh.row(r, [xl("Income", lang), income, xl("Expenses", lang), totals["expenses"]],
+                other[acc] = other.get(acc, 0.0) + amt
+
+        for row in orders + dons:
+            post(row, 1)
+        for row in exps:
+            post(row, -1)
+        for _page, rows in extra_income:
+            for row in rows:
+                post(row, 1)
+        for _page, rows in extra_expense:
+            for row in rows:
+                post(row, -1)
+        sh.row(r, [xl("Income", lang), income, xl("Expenses", lang), totals["expenses"] + extra_out],
                styles=[s_label, s_label_m, s_label, s_label_m])
         r += 1
         sh.row(r, [xl("Closing cash", lang), cash, xl("Closing bank", lang), bank],
                styles=[s_close, s_close_m, s_close, s_close_m])
         r += 1
-        sh.row(r, [xl("Closing", lang), cash + bank],
+        sh.row(r, [xl("Closing", lang), cash + bank + sum(other.values())],
                styles=[s_close, s_close_m])
+        for aid, amt in other.items():
+            r += 1
+            sh.row(r, [xl("Closing", lang) + " " + account_name(state, aid), amt],
+                   styles=[s_close, s_close_m])
 
     build("Period summary", "%s – %s" % (df, dt), opening_at(state, df), lambda d: in_period(d, settings))
     for ym in months_in_period(state):
@@ -3313,6 +3690,74 @@ def _snapshots_from_sheets(state: dict, order_rows: list, donation_rows: list, e
     snapshot_fill(state)
 
 
+def payment_from_sheet(value: str) -> str:
+    """A payment method as stored: known Malayalam labels map back, any other name is kept."""
+    s = parse_vocab(as_str(value), PAY_EN, None, "")
+    return s or "Cash"
+
+
+def _read_dynamic_workbook(state: dict, wb, names: set) -> None:
+    """Accounts, payment methods, the page catalogue and each custom page sheet."""
+    if "Accounts" in names:
+        accounts = []
+        for row in sheet_maps(wb["Accounts"]):
+            aid = as_str(row.get("id"))
+            if not aid:
+                continue
+            accounts.append({"id": aid, "name": as_str(row.get("name")) or aid,
+                             "locked": aid in (ACC_CASH, ACC_BANK)})
+        if accounts:
+            state["accounts"] = accounts
+    if "PaymentMethods" in names:
+        methods = []
+        for row in sheet_maps(wb["PaymentMethods"]):
+            mid = as_str(row.get("id") or row.get("name"))
+            if not mid:
+                continue
+            methods.append({"id": mid, "name": as_str(row.get("name")) or mid,
+                            "accountId": as_str(row.get("accountId")),
+                            "locked": mid in PAYMENT_MODES})
+        if methods:
+            state["paymentMethods"] = methods
+    if "Pages" not in names:
+        return
+    pages = []
+    for row in sheet_maps(wb["Pages"]):
+        pid = as_str(row.get("id"))
+        if not pid:
+            continue
+        try:
+            columns = json.loads(as_str(row.get("columns")) or "[]")
+        except Exception:
+            columns = []
+        if not isinstance(columns, list):
+            columns = []
+        pages.append({"id": pid, "name": as_str(row.get("name")) or pid,
+                      "kind": as_str(row.get("kind")), "sheet": as_str(row.get("sheet")),
+                      "sourcePageId": as_str(row.get("sourcePageId")),
+                      "builtin": as_bool(row.get("builtin")) or pid in BUILTIN_PAGE_IDS,
+                      "columns": columns})
+    if pages:
+        state["pages"] = pages
+    rows_out = {}
+    for page in pages:
+        if page["id"] in BUILTIN_PAGE_IDS:
+            continue
+        tab = page.get("sheet") or ""
+        if tab not in names:
+            continue
+        bucket = []
+        for row in sheet_maps(wb[tab]):
+            item = {"id": as_str(row.get("id")) or new_id()}
+            for key, val in row.items():
+                if not key or key in _PIVOT_HELPERS or key == "id":
+                    continue
+                item[key] = val
+            bucket.append(item)
+        rows_out[page["id"]] = bucket
+    state["rows"] = rows_out
+
+
 def _parse_open_workbook(wb) -> dict:
     names = set(wb.sheetnames)
     if "Poojas" not in names or "Orders" not in names:
@@ -3383,7 +3828,7 @@ def _parse_open_workbook(wb) -> dict:
             })
     order_rows = sheet_maps(wb["Orders"])
     for row in order_rows:
-        pay = parse_vocab(as_str(row.get("paymentMode")) or "Cash", PAY_EN, PAYMENT_MODES, "Cash")
+        pay = payment_from_sheet(row.get("paymentMode"))
         nak = parse_vocab(as_str(row.get("nakshathra")), NAKSH_EN, NAKSHATHRAS + [""], "")
         state["orders"].append({
             "id": as_str(row.get("id")) or new_id(),
@@ -3418,7 +3863,7 @@ def _parse_open_workbook(wb) -> dict:
                 "amount": as_float(row.get("amount")),
                 "name": person_stored(as_str(row.get("name"))),
                 "nakshathra": parse_vocab(as_str(row.get("nakshathra")), NAKSH_EN, NAKSHATHRAS + [""], ""),
-                "paymentMode": parse_vocab(as_str(row.get("paymentMode")) or "Cash", PAY_EN, PAYMENT_MODES, "Cash"),
+                "paymentMode": payment_from_sheet(row.get("paymentMode")),
                 "refNumber": as_str(row.get("refNumber")),
                 "remarks": as_str(row.get("remarks")),
                 "nameMl": as_str(row.get("nameMl")),
@@ -3427,7 +3872,7 @@ def _parse_open_workbook(wb) -> dict:
     expense_rows = sheet_maps(wb["Expenses"]) if "Expenses" in names else []
     if "Expenses" in names:
         for row in expense_rows:
-            pay = parse_vocab(as_str(row.get("paymentMode")) or "Cash", PAY_EN, PAYMENT_MODES, "Cash")
+            pay = payment_from_sheet(row.get("paymentMode"))
             state["expenses"].append({
                 "id": as_str(row.get("id")) or new_id(),
                 "date": as_str(row.get("date"))[:10],
@@ -3439,6 +3884,7 @@ def _parse_open_workbook(wb) -> dict:
                 "personMl": as_str(row.get("personMl")),
             })
     _snapshots_from_sheets(state, order_rows, donation_rows, expense_rows)
+    _read_dynamic_workbook(state, wb, names)
     st = state["settings"]
     if "dateFrom" not in seen_settings:
         if "fyStart" in seen_settings:
@@ -3510,7 +3956,11 @@ def print_workbook_bytes(spec: dict) -> bytes:
             r += 1
     r += 1
     widths: dict = {}
-    for tbl in (spec.get("tables") or [])[:30]:
+    tables = spec.get("tables")
+    if not tables and (spec.get("headers") or spec.get("rows")):
+        tables = [{"headers": spec.get("headers") or [], "rows": spec.get("rows") or [],
+                   "numCols": spec.get("numCols") or [], "totals": spec.get("totals")}]
+    for tbl in (tables or [])[:30]:
         headers = [as_str(h) for h in tbl.get("headers") or []][:40]
         if as_str(tbl.get("caption")):
             ws.cell(row=r, column=1, value=as_str(tbl.get("caption"))).font = Font(bold=True, size=12)
@@ -3607,6 +4057,13 @@ def state_for_export(state: dict) -> dict:
     out["orders"] = [o for o in state["orders"] if in_period(o.get("date"), state["settings"])]
     out["donations"] = [d for d in state["donations"] if in_period(d.get("date"), state["settings"])]
     out["expenses"] = [e for e in state["expenses"] if in_period(e.get("date"), state["settings"])]
+    rows = out.get("rows") if isinstance(out.get("rows"), dict) else {}
+    for page in entry_pages(out):
+        if page.get("id") in BUILTIN_PAGE_IDS:
+            continue
+        pid = page["id"]
+        rows[pid] = [r for r in (rows.get(pid) or []) if in_period(r.get("date"), state["settings"])]
+    out["rows"] = rows
     return out
 
 
@@ -4277,6 +4734,7 @@ class Store:
             state["paymentMethods"] = normalize_payment_methods(page_blobs.get("paymentMethods"), state["accounts"])
             state["pages"] = normalize_pages(page_blobs.get("pages"))
             state["rows"] = page_blobs.get("rows") if isinstance(page_blobs.get("rows"), dict) else {}
+            assign_serial_ids(state)
             recompute_all_quantities(state)
             self.clashes = self._compute_clashes()
             self._publish(state)
@@ -5190,12 +5648,15 @@ class Handler(BaseHTTPRequestHandler):
             if clash:
                 return self._json({"error": clash}, 400)
             txn = STORE.txn_id if STORE is not None else None
-            # Nothing changed since the last export (same transaction): hand out that file, no rebuild.
+            # Nothing changed since the last export (same transaction and same sheet layout):
+            # hand out that file, no rebuild. A layout change must not reuse the old file.
+            layout = "4"
             if STORE is not None and txn is not None:
                 last = Store._meta_get(STORE.conn, "last_export_txn_id")
                 fname = Store._meta_get(STORE.conn, "last_export_file")
+                old_layout = Store._meta_get(STORE.conn, "last_export_layout")
                 cached = data_dir() / "exports" / as_str(fname) if fname else None
-                if last == txn and cached is not None and cached.is_file():
+                if last == txn and old_layout == layout and cached is not None and cached.is_file():
                     slow_log("export-cached", time.time() - t0)
                     return self._bytes(cached.read_bytes(),
                                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -5208,7 +5669,7 @@ class Handler(BaseHTTPRequestHandler):
         dest = data_dir() / "exports" / name
         dest.write_bytes(raw)
         if STORE is not None and txn is not None:
-            STORE._meta_put(last_export_txn_id=txn, last_export_file=name)
+            STORE._meta_put(last_export_txn_id=txn, last_export_file=name, last_export_layout="4")
         self._bytes(raw, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     filename=name)
 

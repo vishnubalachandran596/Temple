@@ -33,14 +33,20 @@ def _priced_state(app):
 def test_normalize_attaches_pages_accounts_methods_and_quantity(store_env):
     app = store_env.app
     s = _priced_state(app)
-    assert [p["id"] for p in s["pages"]][:6] == [
-        "poojas", "expenseItems", "donationTypes", "orders", "donations", "expenses"]
-    assert "vazhipadu" in [p["id"] for p in s["pages"]]
+    assert [p["id"] for p in s["pages"]][:4] == [
+        "poojas", "expenseItems", "orders", "expenses"]
+    assert "donationTypes" not in [p["id"] for p in s["pages"]]
+    items = next(p for p in s["pages"] if p["name"] == "Vazhipadu items")
+    entry = next(p for p in s["pages"] if p["name"] == "Vazhipadu")
+    assert items["id"] == "vazhipaduItems" and entry["id"] == "vazhipadu"
+    assert entry["sourcePageId"] == "vazhipaduItems"
+    assert s["rows"][items["id"]][0]["id"] == "1"
+    assert s["rows"][entry["id"]][0]["itemId"] == "1"
     assert {a["id"] for a in s["accounts"]} == {"cash", "bank", "savings"}
     assert next(m for m in s["paymentMethods"] if m["id"] == "NEFT")["accountId"] == "savings"
     assert s["orders"][0]["quantity"] == 2.0
     # custom entry quantity filled from amount / price (30 / 10 = 3)
-    assert s["rows"]["vazhipadu"][0]["quantity"] == 3.0
+    assert s["rows"][entry["id"]][0]["quantity"] == 3.0
 
 
 # ---- round-trips through SQLite --------------------------------------------
@@ -50,12 +56,14 @@ def test_pages_accounts_quantity_persist_through_store(store_env):
     st = store_env.store()
     st.replace_all(_priced_state(app))      # replace_all reloads STATE from the DB
     S = app.STATE
-    assert "vazhipadu" in [p["id"] for p in S["pages"]]
+    entry = next(p for p in S["pages"] if p["name"] == "Vazhipadu")
+    items = next(p for p in S["pages"] if p["name"] == "Vazhipadu items")
+    assert entry["id"] == "vazhipadu" and items["id"] == "vazhipaduItems"
     assert {a["id"] for a in S["accounts"]} == {"cash", "bank", "savings"}
     assert next(m for m in S["paymentMethods"] if m["id"] == "NEFT")["accountId"] == "savings"
     assert S["orders"][0]["quantity"] == 2.0            # stored in the row "extra" blob
-    assert S["rows"]["vazhipadu"][0]["amount"] == 30
-    assert S["rows"]["vazhipaduItems"][0]["name"] == "Thali"
+    assert S["rows"][entry["id"]][0]["amount"] == 30
+    assert S["rows"][items["id"]][0]["name"] == "Thali"
 
 
 def test_account_aware_pivot_posts_by_payment_method(store_env):
@@ -69,9 +77,31 @@ def test_account_aware_pivot_posts_by_payment_method(store_env):
     assert closing["Cash"] == 30
     assert closing["Bank"] == 0
     names = {g["name"] for g in year["incomePages"]}
-    assert {"Orders", "Donations", "Vazhipadu"} <= names
+    assert {"Orders", "Vazhipadu"} <= names
     vazhi = next(g for g in year["incomePages"] if g["name"] == "Vazhipadu")
     assert vazhi["amount"] == 30 and vazhi["items"][0]["name"] == "Thali"
+
+
+def test_custom_account_opening_survives_and_stays_off_bank(store_env):
+    app = store_env.app
+    s = _priced_state(app)
+    s["settings"]["periodOpenings"] = {"2026-04-01": {"cash": 10, "bank": 20, "savings": 500}}
+    entry = next(p for p in s["pages"] if p["name"] == "Vazhipadu")
+    s["rows"][entry["id"]][0]["paymentMode"] = "NEFT"
+    s = app.normalize_state(s)
+    assert s["settings"]["periodOpenings"]["2026-04-01"]["savings"] == 500.0
+    # Name or id both resolve onto the account; an unknown mode still defaults to Bank.
+    assert app.resolve_account_id("Savings", s["accounts"]) == "savings"
+    assert app.account_id_for_payment(s, "NEFT") == "savings"
+    box = app.period_boxes(s)
+    assert box["closingCash"] == 10
+    assert box["closingBank"] == 20
+    assert app.opening_at(s, "2026-05-03") == (10, 20)
+    year = app.pivot_block(s, "2026-04-01", "2027-03-31")
+    closing = {a["id"]: a["amount"] for a in year["closingList"]}
+    assert closing["savings"] == 500 + 60 + 30
+    assert closing["bank"] == 20
+    assert closing["cash"] == 10
 
 
 def test_quantity_blank_when_price_zero(store_env):
@@ -105,3 +135,44 @@ def test_bootstrap_and_state_expose_pages_and_pivots(store_env):
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_workbook_sheets_follow_pages_and_accounts(store_env, tmp_path):
+    import io
+    import openpyxl
+    app = store_env.app
+    st = _priced_state(app)
+    bk = app.build_workbook(st, for_export=True)
+    titles = [sh.title for sh in bk.sheets]
+    assert "Vazhi" in titles and "VazhiItems" in titles
+    assert "Accounts" in titles and "PaymentMethods" in titles and "Pages" in titles
+    piv = {pv["name"]: pv for sh in bk.sheets if sh.title == "Pivots" for pv in sh.pivots}
+    filters = [piv["DayBookPivot"]["headers"][i] for i in piv["DayBookPivot"]["pages"]]
+    assert {"Page", "Account", "Payment"} <= set(filters)
+    order_filters = [piv["OrdersPivot"]["headers"][i] for i in piv["OrdersPivot"]["pages"]]
+    assert order_filters[0] == "poojaName" and "Account" in order_filters and "Payment" in order_filters
+    assert any(pv["source"].startswith("Page") for pv in piv.values())
+    raw = app.save_xlsx_bytes(bk, "en")
+    wb = openpyxl.load_workbook(io.BytesIO(raw))
+    tx = list(wb["Transactions"].iter_rows(values_only=True))
+    head = list(tx[0])
+    rows = [dict(zip(head, r)) for r in tx[1:]]
+    by_page = {r["Page"]: r for r in rows}
+    assert by_page["Orders"]["Account"] == "Savings" and by_page["Orders"]["Payment"] == "NEFT"
+    assert by_page["Vazhipadu"]["Account"] == "Cash" and by_page["Vazhipadu"]["Particular"] == "Thali"
+    accounts = {r[0]: r[1] for r in wb["Accounts"].iter_rows(values_only=True) if r[0] and r[0] != "id"}
+    assert accounts["savings"] == "Savings"
+    path = tmp_path / "book.xlsx"
+    path.write_bytes(raw)
+    back = app.parse_workbook(path)
+    entry = next(p for p in back["pages"] if p["name"] == "Vazhipadu")
+    items = next(p for p in back["pages"] if p["name"] == "Vazhipadu items")
+    vhead = [c.value for c in wb["Vazhi"][1]]
+    ihead = [c.value for c in wb["VazhiItems"][1]]
+    assert "Sl" in vhead and "nameMl" in vhead and "ItemNameMl" in vhead
+    assert "nameMl" in ihead and ihead[0] == "Sl"
+    assert "nameMl" in [c.value for c in wb["DonationTypes"][1]]
+    assert back["rows"][entry["id"]][0]["amount"] == 30
+    assert back["rows"][items["id"]][0]["name"] == "Thali"
+    assert next(m for m in back["paymentMethods"] if m["id"] == "NEFT")["accountId"] == "savings"
+    assert back["orders"][0]["paymentMode"] == "NEFT"
