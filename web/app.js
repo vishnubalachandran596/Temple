@@ -24,6 +24,8 @@
   let pivots = null;
   let saveTimer = null;
   let dirty = false;
+  let editSeq = 0;
+  let saveFlight = 0;
   const filters = { month: "", year: "", day: "", periodFrom: "", periodTo: "", pivotMode: "monthly" };
   const entryView = { mode: "day", day: "", month: "", year: "" };
   let activeSection = "income";
@@ -685,6 +687,19 @@
     if (!state.rows[pid]) state.rows[pid] = [];
     return state.rows[pid];
   }
+  function setPageRows(page, list) {
+    const pid = typeof page === "string" ? page : page.id;
+    if (pid === "poojas") state.poojas = list;
+    else if (pid === "expenseItems") state.expenseItems = list;
+    else if (pid === "donationTypes") state.donationTypes = list;
+    else if (pid === "orders") state.orders = list;
+    else if (pid === "donations") state.donations = list;
+    else if (pid === "expenses") state.expenses = list;
+    else {
+      if (!state.rows || typeof state.rows !== "object") state.rows = {};
+      state.rows[pid] = list;
+    }
+  }
   function itemKeyForPage(page) {
     const col = (page.columns || []).find((c) => c.role === "item");
     if (col) return col.key;
@@ -728,6 +743,48 @@
   function syncEntryFromItem(page, row) {
     if (!hasQuantity(row)) row.quantity = 1;
     applyQuantityToAmount(page, row);
+  }
+  function commitCustomField(page, row, col, raw) {
+    const text = raw == null ? "" : String(raw);
+    if (col.role === "person") {
+      commitPerson(row, col.key, text.trim());
+      return;
+    }
+    if (col.role === "name" || col.key === "name") {
+      writeMasterName(row, text);
+      return;
+    }
+    if (col.role === "quantity" || col.key === "quantity") {
+      row.quantity = text === "" ? "" : Number(text);
+      if (isEntryKind(page.kind)) applyQuantityToAmount(page, row);
+      return;
+    }
+    if (col.role === "price" || col.key === "price" || col.role === "amount" || col.key === "amount") {
+      row[col.key] = Number(text || 0);
+      if ((col.role === "amount" || col.key === "amount") && isEntryKind(page.kind)) ensureQuantity(page, row);
+      if ((col.role === "price" || col.key === "price") && (page.kind === "incomeItems" || page.kind === "expenseItems")) {
+        applyItemPrice(page, row);
+      }
+      return;
+    }
+    if (col.role === "date" || col.key === "date") {
+      row[col.key] = text;
+      if (isEntryKind(page.kind)) expandRangeToIncludeDate(row.date);
+      return;
+    }
+    row[col.key] = text;
+  }
+  function applyItemPrice(itemPage, item) {
+    const price = Number(item.price || 0);
+    (state.pages || []).forEach((entry) => {
+      if (entry.sourcePageId !== itemPage.id || !isEntryKind(entry.kind)) return;
+      const key = itemKeyForPage(entry);
+      pageRows(entry).forEach((er) => {
+        if (er[key] !== item.id || er.amountOverridden) return;
+        const q = hasQuantity(er) ? Number(er.quantity) : 1;
+        er.amount = Math.round(q * price * 100) / 100;
+      });
+    });
   }
   function recomputeQuantity(page, row) {
     ensureQuantity(page, row);
@@ -1425,6 +1482,14 @@
         incoming.orders = mergeById(state.orders, incoming.orders);
         incoming.donations = mergeById(state.donations, incoming.donations);
         incoming.expenses = mergeById(state.expenses, incoming.expenses);
+        if (incoming.rows && typeof incoming.rows === "object") {
+          const prevRows = state.rows && typeof state.rows === "object" ? state.rows : {};
+          const mergedRows = {};
+          Object.keys(incoming.rows).forEach((pid) => {
+            mergedRows[pid] = mergeById(prevRows[pid], incoming.rows[pid]);
+          });
+          incoming.rows = mergedRows;
+        }
         if (state.settings && incoming.settings) {
           Object.assign(state.settings, incoming.settings);
           incoming.settings = state.settings;
@@ -1495,7 +1560,32 @@
     return changed;
   }
 
-  function scheduleSave() {
+  function applyServerEcho(data) {
+    if (!state || !data) return;
+    const ids = data.ids || {};
+    const receipts = data.receipts || {};
+    const refKeys = ["poojaId", "itemId", "typeId"];
+    function remapRow(row) {
+      if (!row) return;
+      if (ids[row.id]) row.id = String(ids[row.id]);
+      refKeys.forEach((key) => {
+        if (ids[row[key]]) row[key] = String(ids[row[key]]);
+      });
+      if (receipts[row.id] && !row.receiptNo) row.receiptNo = receipts[row.id];
+    }
+    ["poojas", "expenseItems", "donationTypes", "orders", "donations", "expenses"].forEach((key) => {
+      (state[key] || []).forEach(remapRow);
+    });
+    Object.keys(state.rows || {}).forEach((pid) => {
+      (state.rows[pid] || []).forEach(remapRow);
+    });
+    const remoteNext = data.settings && Number(data.settings.nextReceipt || 0);
+    if (remoteNext && state.settings && remoteNext > Number(state.settings.nextReceipt || 0)) {
+      state.settings.nextReceipt = remoteNext;
+    }
+  }
+
+  function queueSave() {
     dirty = true;
     const err = orderSaveError();
     paintOrderRows();
@@ -1511,8 +1601,14 @@
     saveTimer = setTimeout(saveNow, 400);
   }
 
+  function scheduleSave() {
+    editSeq += 1;
+    queueSave();
+  }
+
   async function saveNow() {
     if (!state || blocked) return false;
+    if (saveFlight) return false;
     const err = orderSaveError();
     paintOrderRows();
     if (err) {
@@ -1520,26 +1616,42 @@
       setSaveChip("");
       return false;
     }
+    const seq = editSeq;
+    const body = JSON.stringify({ state });
+    saveFlight = seq;
     try {
       const data = await api("/api/state", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ state }),
+        body,
       });
+      if (seq !== editSeq) {
+        applyServerEcho(data);
+        dirty = true;
+        setSaveChip("saving");
+        return false;
+      }
       applyPayload(data);
-      dirty = false;
+      if (seq === editSeq) dirty = false;
       if (!meta.excelError) showBanner("");
       setSaveChip("saved");
       paintOpening();
       renderMonthPivot();
       renderYearPivot();
       renderPeriodPivot();
+      renderCustomPages();
       return true;
     } catch (err) {
       showBanner(err.message, true);
       setSaveChip("");
       paintOrderRows();
       return false;
+    } finally {
+      saveFlight = 0;
+      if (dirty) {
+        clearTimeout(saveTimer);
+        saveTimer = setTimeout(saveNow, 400);
+      }
     }
   }
 
@@ -1596,12 +1708,20 @@
       price.min = "0";
       price.step = "0.01";
       price.value = p.price;
+      price.addEventListener("input", () => {
+        const row = livePooja(p.id);
+        if (!row) return;
+        row.price = Number(price.value || 0);
+        scheduleSave();
+      });
       price.addEventListener("change", () => {
         const row = livePooja(p.id);
         if (!row) return;
         row.price = Number(price.value || 0);
         (state.orders || []).forEach((o) => {
-          if (o.poojaId === row.id) o.amount = row.price;
+          if (o.poojaId !== row.id) return;
+          const q = hasQuantity(o) ? Number(o.quantity) : 1;
+          o.amount = Math.round(q * row.price * 100) / 100;
         });
         scheduleSave();
         later(() => renderOrders());
@@ -1694,11 +1814,23 @@
       price.min = "0";
       price.step = "0.01";
       price.value = it.price;
-      price.addEventListener("change", () => {
+      price.addEventListener("input", () => {
         const row = liveItem(it.id);
         if (!row) return;
         row.price = Number(price.value || 0);
         scheduleSave();
+      });
+      price.addEventListener("change", () => {
+        const row = liveItem(it.id);
+        if (!row) return;
+        row.price = Number(price.value || 0);
+        (state.expenses || []).forEach((e) => {
+          if (e.itemId !== row.id || e.amountOverridden) return;
+          const q = hasQuantity(e) ? Number(e.quantity) : 1;
+          e.amount = Math.round(q * row.price * 100) / 100;
+        });
+        scheduleSave();
+        renderExpenses();
       });
       const variable = document.createElement("input");
       variable.type = "checkbox";
@@ -2551,6 +2683,7 @@
     const keep = current.pages.find((p) => panelIdForPageId(p.id) === activeTab);
     const next = keep || current.pages.find((p) => isEntryKind(p.kind)) || current.pages[0];
     activeTab = panelIdForPageId(next.id);
+    renderCustomPages();
     showPanel(activeTab);
     renderNav();
   }
@@ -2563,6 +2696,7 @@
     const keep = group.pages.find((p) => panelIdForPageId(p.id) === activeTab);
     const next = keep || group.pages.find((p) => isEntryKind(p.kind)) || group.pages[0];
     activeTab = panelIdForPageId(next.id);
+    renderCustomPages();
     showPanel(activeTab);
     renderNav();
   }
@@ -2572,6 +2706,7 @@
     activeSection = sectionForPanel(tabId);
     const group = findGroupForPanel(activeSection, tabId);
     if (group) activeGroup = group.id;
+    renderCustomPages();
     showPanel(tabId);
     renderNav();
   }
@@ -2653,12 +2788,30 @@
     renderNav();
   }
 
-  function renderCustomPages() {
+  function renderCustomPages(opts) {
     const host = $("custom-panels");
     if (!host || !state) return;
+    const skip = new Set((opts && opts.skipIds) || []);
+    const active = document.activeElement;
+    const focused = !opts || !opts.rebuildFocused
+      ? (active && active.closest && host.contains(active) ? active.closest("[data-page-id]") : null)
+      : null;
+    if (focused) skip.add(focused.dataset.pageId);
+    const held = new Map();
+    host.querySelectorAll("[data-page-id]").forEach((sec) => {
+      if (!skip.has(sec.dataset.pageId)) return;
+      sec.remove();
+      held.set(sec.dataset.pageId, sec);
+    });
     host.innerHTML = "";
     (state.pages || []).forEach((page) => {
-      if (page.builtin || ["poojas", "expenseItems", "orders", "expenses"].includes(page.id)) return;
+      // Poojas, expense items, orders and expenses have their own panels. Donation types
+      // and donations are builtin too, but they have no panel of their own, so draw them here.
+      if (["poojas", "expenseItems", "orders", "expenses"].includes(page.id)) return;
+      if (held.has(page.id)) {
+        host.appendChild(held.get(page.id));
+        return;
+      }
       const section = document.createElement("section");
       section.id = "tab-" + page.id;
       section.className = "panel" + (activeTab === page.id ? " on" : "");
@@ -2712,6 +2865,11 @@
             inp.min = "0";
             inp.step = "any";
             inp.value = row.quantity === "" || row.quantity == null ? "" : row.quantity;
+            inp.addEventListener("input", () => {
+              row.quantity = inp.value === "" ? "" : Number(inp.value);
+              applyQuantityToAmount(page, row);
+              scheduleSave();
+            });
             inp.addEventListener("change", () => {
               row.quantity = inp.value === "" ? "" : Number(inp.value);
               applyQuantityToAmount(page, row);
@@ -2730,8 +2888,19 @@
               row[col.key] = id;
               syncEntryFromItem(page, row);
               scheduleSave();
-              renderCustomPages();
+              later(() => renderCustomPages({ rebuildFocused: true }));
             }));
+          } else if (col.combo === "frequency") {
+            td.appendChild(combo(
+              namesToOptions(meta.frequencies || ["one", "day", "month", "year", "duration"]),
+              row[col.key] || "one",
+              (id) => {
+                row[col.key] = id;
+                if (id === "one") row.duplicatesAllowed = true;
+                scheduleSave();
+                later(() => renderCustomPages({ rebuildFocused: true }));
+              }
+            ));
           } else if (col.combo === "payment") {
             td.appendChild(combo(paymentOptions(), row[col.key] || "Cash", (id) => {
               row[col.key] = id;
@@ -2759,19 +2928,23 @@
               inp.step = col.role === "quantity" || col.key === "quantity" ? "any" : "0.01";
             }
             let val = row[col.key];
-            if (col.role === "person") val = personLabel(val || "");
+            if (col.role === "name" || col.key === "name") val = displayName(row);
+            else if (col.role === "person") val = personLabel(val || "");
             inp.value = val == null ? "" : val;
-            inp.addEventListener("change", () => {
-              if (col.role === "person") commitPerson(row, col.key, inp.value.trim());
-              else if (inp.type === "number") row[col.key] = Number(inp.value || 0);
-              else if (col.role === "name" || col.key === "name") {
-                row.name = inp.value.trim();
-                row.nameMl = autoMl(row.name);
-              } else row[col.key] = inp.value;
-              if (isEntry && (col.role === "date" || col.key === "date")) expandRangeToIncludeDate(row.date);
-              if (isEntry && (col.role === "amount" || col.key === "amount")) ensureQuantity(page, row);
+            const refreshOthers = isItem
+              || col.combo === "items"
+              || col.role === "quantity" || col.key === "quantity"
+              || col.role === "amount" || col.key === "amount"
+              || col.role === "price" || col.key === "price";
+            inp.addEventListener("input", () => {
+              commitCustomField(page, row, col, inp.value);
               scheduleSave();
-              if (isEntry) renderCustomPages();
+            });
+            inp.addEventListener("change", () => {
+              commitCustomField(page, row, col, inp.value);
+              scheduleSave();
+              if (!refreshOthers) return;
+              renderCustomPages(isItem ? { skipIds: [page.id] } : null);
             });
             td.appendChild(inp);
           }
@@ -2782,12 +2955,7 @@
         del.className = "btn danger";
         del.textContent = t("delete");
         del.addEventListener("click", () => {
-          const list = pageRows(page).filter((r) => r.id !== row.id);
-          if (page.id === "poojas") state.poojas = list;
-          else if (page.id === "expenseItems") state.expenseItems = list;
-          else if (page.id === "orders") state.orders = list;
-          else if (page.id === "expenses") state.expenses = list;
-          else state.rows[page.id] = list;
+          setPageRows(page, pageRows(page).filter((r) => r.id !== row.id));
           scheduleSave();
           renderCustomPages();
         });
@@ -2831,7 +2999,7 @@
       const row = {
         id: uid(),
         date: today,
-        itemId: first ? first.id : "",
+        [itemKeyForPage(page)]: first ? first.id : "",
         quantity: 1,
         amount: first ? Number(first.price || 0) : 0,
         name: "",
@@ -2899,8 +3067,6 @@
   }
 
   function openAddPage() {
-    const itemPages = (state.pages || []).filter((p) => p.kind === "incomeItems" || p.kind === "expenseItems");
-    const opts = itemPages.map((p) => `<option value="${p.id}">${p.name}</option>`).join("");
     openModal("Add page", `
       <label class="modal-field"><span>Name</span><input id="new-page-name" type="text" /></label>
       <label class="modal-field"><span>Type</span>
@@ -2911,8 +3077,8 @@
           <option value="expenseEntries">Expense entries</option>
         </select>
       </label>
-      <label class="modal-field" id="source-wrap"><span>Source item page</span>
-        <select id="new-page-source">${opts}</select>
+      <label class="modal-field hidden" id="source-wrap"><span>Source item page</span>
+        <select id="new-page-source"></select>
       </label>
     `, () => {
       const name = ($("new-page-name").value || "").trim();
@@ -2964,6 +3130,20 @@
       activeSection = page.kind.startsWith("income") ? "income" : "expense";
       switchTab(panelIdForPageId(page.id));
     });
+    const kindSel = $("new-page-kind");
+    const wrap = $("source-wrap");
+    function sourceOptions(kind) {
+      const want = kind === "expenseEntries" ? "expenseItems" : "incomeItems";
+      return (state.pages || []).filter((p) => p.kind === want)
+        .map((p) => `<option value="${p.id}">${p.name}</option>`).join("");
+    }
+    function syncSource() {
+      const entries = kindSel.value === "incomeEntries" || kindSel.value === "expenseEntries";
+      wrap.classList.toggle("hidden", !entries);
+      if (entries) $("new-page-source").innerHTML = sourceOptions(kindSel.value);
+    }
+    kindSel.addEventListener("change", syncSource);
+    syncSource();
   }
 
   function renderAll() {
