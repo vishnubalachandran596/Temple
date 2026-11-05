@@ -27,5 +27,12 @@ def test_export_has_period_and_month_sheets_with_donation_section():
     # income 30 (cash) + donations 575.5 -> 605.5 ; closing cash 100+30+75.5, bank 1000+500
     row = next(r for r in cells if r[0] == "Closing cash")
     assert row[1] == 205.5 and row[3] == 1500
+    # Totals stay in columns A–B. Columns E–F used to print as their own page.
+    i = next(i for i, r in enumerate(cells) if r[0] == "Closing cash")
+    assert cells[i + 1][0] == "Closing" and cells[i + 1][1] == 1705.5
+    assert ws.max_column == 4
+    open_i = next(i for i, r in enumerate(cells) if r[0] == "Opening cash")
+    assert cells[open_i + 1][0] == "Opening" and cells[open_i + 1][1] == 1100
+    assert ws.page_setup.fitToWidth == 1 and ws.sheet_properties.pageSetUpPr.fitToPage
     inc = next(r for r in cells if r[0] == "Total income")
     assert inc[2] == 605.5

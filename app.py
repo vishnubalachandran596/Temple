@@ -2470,6 +2470,7 @@ class XSheet:
         self.pivots: list = []  # native PivotTable specs (see _pivot_table_xml)
         self.last_row = 1
         self.max_col = 1
+        self.fit_width = False  # print on one page across; tall sheets still break vertically
 
     def row(self, r: int, cells, style: int = 0, styles=None) -> None:
         sst = self.book.sst
@@ -2539,6 +2540,8 @@ class XSheet:
         parts = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
                  '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
                  'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">']
+        if self.fit_width:
+            parts.append('<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>')
         parts.append('<dimension ref="A1:%s%d"/>' % (col_letter(self.max_col), max(self.last_row, 1)))
         view = '<sheetView workbookViewId="0"%s>' % (' tabSelected="1"' if selected else "")
         if self.freeze:
@@ -2570,6 +2573,8 @@ class XSheet:
             parts.append('<mergeCells count="%d">%s</mergeCells>' % (
                 len(self.merges), "".join('<mergeCell ref="%s"/>' % m for m in self.merges)))
         parts.append('<pageMargins left="0.75" right="0.75" top="1" bottom="1" header="0.5" footer="0.5"/>')
+        if self.fit_width:
+            parts.append('<pageSetup orientation="portrait" fitToWidth="1" fitToHeight="0"/>')
         if self.table:
             parts.append('<tableParts count="1"><tablePart r:id="rId1"/></tableParts>')
         parts.append("</worksheet>")
@@ -3092,7 +3097,9 @@ def _summary_groups(state: dict, kind: str, rows: list, lang: str) -> list:
 def add_summary_sheets(bk: "XBook", state: dict, lang: str) -> None:
     """Static summary sheets for the exported period: 'Period summary' (the Yearly view) and one sheet per
     month (the Monthly view). Each has opening cash/bank on top, Income (poojas), Donations as its own section,
-    Expenses, then income, expenses and closing cash/bank. Plain values, so they open the same everywhere."""
+    Expenses, then income, expenses and closing cash/bank. The opening and closing totals sit on the
+    next row, inside the first four columns, so a printed sheet stays one page wide. Plain values, so
+    they open the same everywhere."""
     st = bk.style
     s_head = st("head", "maroon", True, None, "center")
     s_cell = st(border=True)
@@ -3110,12 +3117,14 @@ def add_summary_sheets(bk: "XBook", state: dict, lang: str) -> None:
 
     def build(title: str, caption: str, opening: tuple, in_scope) -> None:
         sh = bk.sheet(title)
+        sh.fit_width = True
         sh.widths[1], sh.widths[2], sh.widths[3] = 34, 10, 16
-        sh.widths[4], sh.widths[5], sh.widths[6] = 16, 16, 16
+        sh.widths[4] = 16
         sh.row(1, [("%s · %s" % (temple, caption) if temple else caption, s_title)])
-        sh.row(3, [xl("Opening cash", lang), opening[0], xl("Opening bank", lang), opening[1],
-                   xl("Opening", lang), opening[0] + opening[1]],
-               styles=[s_label, s_label_m, s_label, s_label_m, s_label, s_label_m])
+        sh.row(3, [xl("Opening cash", lang), opening[0], xl("Opening bank", lang), opening[1]],
+               styles=[s_label, s_label_m, s_label, s_label_m])
+        sh.row(4, [xl("Opening", lang), opening[0] + opening[1]],
+               styles=[s_label, s_label_m])
         orders = [o for o in state["orders"] if in_scope(o.get("date"))]
         dons = [d for d in (state.get("donations") or []) if in_scope(d.get("date"))]
         exps = [e for e in state["expenses"] if in_scope(e.get("date"))]
@@ -3159,8 +3168,11 @@ def add_summary_sheets(bk: "XBook", state: dict, lang: str) -> None:
         sh.row(r, [xl("Income", lang), income, xl("Expenses", lang), totals["expenses"]],
                styles=[s_label, s_label_m, s_label, s_label_m])
         r += 1
-        sh.row(r, [xl("Closing cash", lang), cash, xl("Closing bank", lang), bank, xl("Closing", lang), cash + bank],
-               styles=[s_close, s_close_m, s_close, s_close_m, s_close, s_close_m])
+        sh.row(r, [xl("Closing cash", lang), cash, xl("Closing bank", lang), bank],
+               styles=[s_close, s_close_m, s_close, s_close_m])
+        r += 1
+        sh.row(r, [xl("Closing", lang), cash + bank],
+               styles=[s_close, s_close_m])
 
     build("Period summary", "%s – %s" % (df, dt), opening_at(state, df), lambda d: in_period(d, settings))
     for ym in months_in_period(state):
