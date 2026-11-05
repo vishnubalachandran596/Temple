@@ -31,6 +31,10 @@ def test_export_has_period_and_month_sheets_with_donation_section():
     i = next(i for i, r in enumerate(cells) if r[0] == "Closing cash")
     assert cells[i + 1][0] == "Closing" and cells[i + 1][1] == 1705.5
     assert ws.max_column == 4
+    # B and D hold cash/bank totals (100,000,000.00). C is the line amount (1,000,000.00).
+    assert ws.column_dimensions["B"].width >= 18
+    assert ws.column_dimensions["C"].width >= 15
+    assert ws.column_dimensions["D"].width >= 18
     open_i = next(i for i, r in enumerate(cells) if r[0] == "Opening cash")
     assert cells[open_i + 1][0] == "Opening" and cells[open_i + 1][1] == 1100
     assert ws.page_setup.fitToWidth == 1 and ws.sheet_properties.pageSetUpPr.fitToPage

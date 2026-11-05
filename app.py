@@ -3118,8 +3118,9 @@ def add_summary_sheets(bk: "XBook", state: dict, lang: str) -> None:
     def build(title: str, caption: str, opening: tuple, in_scope) -> None:
         sh = bk.sheet(title)
         sh.fit_width = True
-        sh.widths[1], sh.widths[2], sh.widths[3] = 34, 10, 16
-        sh.widths[4] = 16
+        # B and D hold cash/bank totals (100,000,000.00). C is the line amount (1,000,000.00).
+        sh.widths[1], sh.widths[2], sh.widths[3] = 34, 18, 15
+        sh.widths[4] = 18
         sh.row(1, [("%s · %s" % (temple, caption) if temple else caption, s_title)])
         sh.row(3, [xl("Opening cash", lang), opening[0], xl("Opening bank", lang), opening[1]],
                styles=[s_label, s_label_m, s_label, s_label_m])
