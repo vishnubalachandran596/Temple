@@ -1,0 +1,31 @@
+---
+description: On every Temple change request — Mem0 + latest main before coding
+alwaysApply: true
+---
+
+# Session start (every change or update)
+
+When the user asks for a **code change, bugfix, feature, or update** in Temple Accounts, do these **before** editing files or branching for new work:
+
+## 1. Mem0
+
+- If **`user-mem0-mcp`** is connected: call **`search_memories`** with a query that names the task (area of app, symptom, or feature). Apply anything relevant; do not duplicate work the user already decided.
+- If Mem0 is **not** connected (e.g. some Cloud Agent runs): read **`/cursor/stores/self/temple-accounts-workflow.md`** and other notes under **`/cursor/stores/self/`** as fallback.
+- After a **decision or completed task** the user cares about: call **`add_memory`** when Mem0 is available (no licence keys, `data/`, devotee names, or amounts). Update the Agent Store either way.
+
+Mem0 user ids on the author machine: `vishnu`, `vishnubalachandran`, `vishnubalachandran596`, `mem0-mcp`.
+
+## 2. Sync `main`
+
+Bring the repo up to date with **`origin/main`** before implementing:
+
+```bash
+git fetch origin main
+```
+
+- On **`main`**: `git pull origin main` (no force-push).
+- On a **feature branch** (`cursor/*` or other): merge `origin/main` into the branch (`git merge origin/main`) so work starts from current `main`. Resolve conflicts before coding.
+
+If `fetch`/`pull`/`merge` fails, diagnose and retry once; tell the user if still blocked.
+
+Then read **AGENTS.md** (and touched rules) if the task needs it, and proceed.
