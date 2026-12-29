@@ -34,6 +34,8 @@ URL = f"http://{HOST}:{PORT}"
 
 try:  # written at build time from the release branch/tag name (scripts/version.py); not in git
     from app_version import VERSION as APP_VERSION
+    if APP_VERSION == "0.0.1":  # a build of main: no version to show (scripts/version.py NO_VERSION)
+        APP_VERSION = str()
 except ImportError:
     APP_VERSION = "dev"
 

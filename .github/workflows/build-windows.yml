@@ -16,24 +16,8 @@ permissions:
   contents: write
 
 jobs:
-  # main carries no version in its name: use the newest release/X.Y.Z tag (1.7.0 before the first one).
-  version:
-    if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    outputs:
-      ref: ${{ steps.pick.outputs.ref }}
-    steps:
-      - id: pick
-        run: |
-          v=$(git ls-remote --tags --refs "https://github.com/${{ github.repository }}" |
-            sed -n 's#.*refs/tags/release/\([0-9]*\.[0-9]*\.[0-9]*\)$#\1#p' | sort -V | tail -n1)
-          echo "ref=release/${v:-1.7.0}" >> "$GITHUB_OUTPUT"
-
   windows:
     if: github.ref == 'refs/heads/main'
-    needs: version
-    env:
-      APP_REF: ${{ needs.version.outputs.ref }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -49,7 +33,7 @@ jobs:
           # Compile PyInstaller's bootloader here (MSVC is on the runner): the prebuilt one is what antivirus engines flag.
           .\.venv\Scripts\pip install --no-binary pyinstaller "pyinstaller==6.14.2"
           if ($LASTEXITCODE -ne 0) { .\.venv\Scripts\pip install "pyinstaller==6.14.2" }
-          .\.venv\Scripts\python scripts/version.py stamp   # version from APP_REF
+          .\.venv\Scripts\python scripts/version.py stamp   # main builds carry no version
           .\.venv\Scripts\python scripts/make_version_info.py version_info.txt
           .\.venv\Scripts\pyinstaller --noconfirm --clean --onedir --noconsole --name TempleAccounts --version-file version_info.txt --hidden-import openpyxl.cell._writer --add-data "web;web" app.py
           if (-not (Test-Path dist\TempleAccounts\TempleAccounts.exe)) { throw "exe was not built" }
@@ -96,9 +80,6 @@ jobs:
 
   macos:
     if: github.ref == 'refs/heads/main'
-    needs: version
-    env:
-      APP_REF: ${{ needs.version.outputs.ref }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -124,9 +105,6 @@ jobs:
 
   linux:
     if: github.ref == 'refs/heads/main'
-    needs: version
-    env:
-      APP_REF: ${{ needs.version.outputs.ref }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

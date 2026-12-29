@@ -149,7 +149,7 @@ Free and open source under the MIT licence (`LICENSE`). There is no activation, 
 When bumping a release:
 
 1. Nothing to edit: the version is read from the branch/tag name at build time (`scripts/version.py`); `app.py` reports `dev` when run from source. Never add a VERSION file or an `APP_VERSION = "1.x.y"` literal back.
-2. Push to `main`. That builds `TempleAccounts-windows.zip` + `TempleAccounts.app.zip` and the other files and moves the `latest` tag and release to the new commit. The version inside those builds is the newest `release/X.Y.Z` tag (1.7.0 before the first one).
+2. Push to `main`. That builds `TempleAccounts-windows.zip` + `TempleAccounts.app.zip` and the other files and moves the `latest` tag and release to the new commit. Those builds show no version (installer metadata carries the placeholder 0.0.1); only `release/X.Y.Z` tag releases are versioned.
 3. Tag `release/1.1.0` (exactly `release/X.Y.Z`, no suffix; the tag name is the version) and push the tag (ships `TempleAccounts-1.1.0-windows.zip` + `TempleAccounts-1.1.0.app.zip`). Re-releasing an existing tag means force-moving it; the repo's push policy may refuse that, in which case delete the tag on GitHub first.
 4. Only a change of the **major** number invalidates existing keys.
 

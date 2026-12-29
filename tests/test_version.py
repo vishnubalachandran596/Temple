@@ -22,7 +22,7 @@ def test_version_read_from_ref(ref, want):
     assert version.from_ref(ref) == want
 
 
-@pytest.mark.parametrize("ref", ["main", "", "release/next", "release/1.2", "feature/1.2.0", "release/1.2.0/x", "release/1.2.0-"])
+@pytest.mark.parametrize("ref", ["", "release/next", "release/1.2", "feature/1.2.0", "release/1.2.0/x", "release/1.2.0-"])
 def test_bad_ref_fails_loudly(ref):
     with pytest.raises(ValueError):
         version.from_ref(ref)
@@ -50,7 +50,6 @@ def test_source_run_reports_dev():
         assert out.stdout.strip().endswith("dev"), out.stderr
 
 
-def test_app_ref_names_the_version_for_main_builds(monkeypatch):
-    monkeypatch.setenv("GITHUB_REF_NAME", "main")
-    monkeypatch.setenv("APP_REF", "release/1.7.0")
-    assert version.from_ref(version.default_ref()) == "1.7.0"
+def test_main_builds_have_no_version():
+    assert version.from_ref("main") == version.NO_VERSION
+    assert f'APP_VERSION == "{version.NO_VERSION}"' in (ROOT / "app.py").read_text(encoding="utf-8")
