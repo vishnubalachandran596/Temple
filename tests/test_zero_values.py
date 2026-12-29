@@ -93,14 +93,14 @@ def test_pivot_payload_has_no_zero_value_items_in_year_month_or_day_blocks():
 
 # ---- the Excel export (Period summary, month sheets) and Print ------------------------
 
-# Columns: name, type, cash count, cash amount, bank count, bank amount, total count, total amount.
+# Columns: name, cash count, cash amount, bank count, bank amount, total count, total amount.
 def item_lines(ws, base):
     """(name, count, amount) of the item rows that have a value under the account starting at column base."""
     return [(r[0], r[base], r[base + 1]) for r in ws.iter_rows(values_only=True)
-            if len(r) > base + 1 and r[1] in ("Pooja", "Donation", "Expense", "Vazhi") and r[base] is not None]
+            if len(r) > base + 1 and r[0] not in ("Total income", "Total expenses") and isinstance(r[base], (int, float))]
 
 
-CASH, BANK = 2, 4
+CASH, BANK = 1, 3
 
 
 def test_export_never_lists_a_zero_value_item():
@@ -123,7 +123,7 @@ def test_export_each_account_column_has_only_its_own_values_and_keeps_totals():
     assert "Archana" in cash and "Archana" in bank
     rows = [tuple(r) for r in ws.iter_rows(values_only=True)]
     opening = next(r for r in rows if r[0] == "Opening")
-    assert opening[3] == 100 and opening[5] == 1000
+    assert opening[2] == 100 and opening[4] == 1000
     assert any(r[0] == "Closing" for r in rows)
     assert any(r[0] == "Total income" for r in rows) and any(r[0] == "Total expenses" for r in rows)
 
@@ -137,7 +137,7 @@ def test_export_month_without_entries_keeps_opening_closing_and_totals():
     assert item_lines(ws, CASH) == [] and item_lines(ws, BANK) == []
     for title in ("Opening", "Closing"):
         line = next(r for r in rows if r[0] == title)
-        assert line[3] == cash and line[5] == bank and line[7] == cash + bank
+        assert line[2] == cash and line[4] == bank and line[6] == cash + bank
     assert sum(1 for r in rows if r[0] in ("Total income", "Total expenses")) == 2
 
 

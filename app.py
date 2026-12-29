@@ -3238,7 +3238,7 @@ def _bucket_by_account(state: dict, rows: list) -> dict:
 
 
 def account_table(state: dict, d_from: str, d_to: str, lang: str | None = None) -> tuple:
-    """One period as a single income table and a single expense table: Item name, Type, then Count and
+    """One period as a single income table and a single expense table: Item name, then Count and
     Amount for every account, then the totals across accounts. Used by Period summary, the month sheets
     and the monthly Print.
 
@@ -3248,16 +3248,14 @@ def account_table(state: dict, d_from: str, d_to: str, lang: str | None = None) 
     d_from, d_to = (d_from or "")[:10], (d_to or "")[:10]
     accounts = [dict(a) for a in (state.get("accounts") or seed_accounts())]
     builtin = [
-        (KIND_INCOME_ENTRIES, xl("Pooja", lang), "orders", _rows_in_range(state.get("orders"), d_from, d_to)),
-        (KIND_INCOME_ENTRIES, xl("Donation", lang), "donations",
-         _rows_in_range(state.get("donations"), d_from, d_to)),
-        (KIND_EXPENSE_ENTRIES, xl("Expense", lang), "expenses",
-         _rows_in_range(state.get("expenses"), d_from, d_to)),
+        (KIND_INCOME_ENTRIES, "orders", _rows_in_range(state.get("orders"), d_from, d_to)),
+        (KIND_INCOME_ENTRIES, "donations", _rows_in_range(state.get("donations"), d_from, d_to)),
+        (KIND_EXPENSE_ENTRIES, "expenses", _rows_in_range(state.get("expenses"), d_from, d_to)),
     ]
     extras = [(page, _rows_in_range(page_rows(state, page), d_from, d_to))
               for page in entry_pages(state) if page.get("id") not in BUILTIN_PAGE_IDS]
     known = {a.get("id") for a in accounts}
-    for rows in [b[3] for b in builtin] + [rows for _page, rows in extras]:
+    for rows in [b[2] for b in builtin] + [rows for _page, rows in extras]:
         for aid in _bucket_by_account(state, rows):
             if aid not in known:
                 accounts.append({"id": aid, "name": account_name(state, aid)})
@@ -3266,16 +3264,16 @@ def account_table(state: dict, d_from: str, d_to: str, lang: str | None = None) 
     opening = opening_accounts_at(state, d_from)
     opening[ACC_CASH], opening[ACC_BANK] = opening_at(state, d_from)
 
-    # items[kind] = [(label, type, {account: (count, amount)})]
+    # items[kind] = [(label, {account: (count, amount)})]
     items: dict = {KIND_INCOME_ENTRIES: [], KIND_EXPENSE_ENTRIES: []}
     entries: dict = {KIND_INCOME_ENTRIES: [], KIND_EXPENSE_ENTRIES: []}
-    for kind, type_name, source, rows in builtin:
+    for kind, source, rows in builtin:
         entries[kind] += rows
         found: dict = {}
         for aid, got in _bucket_by_account(state, rows).items():
             for label, count, amount in _summary_groups(state, source, got, lang):  # 0-value items dropped
                 found.setdefault(label, {})[aid] = (count, amount)
-        items[kind] += [(label, type_name, found[label]) for label in sorted(found, key=str.lower)]
+        items[kind] += [(label, found[label]) for label in sorted(found, key=str.lower)]
     for page, rows in extras:
         kind = KIND_INCOME_ENTRIES if page.get("kind") == KIND_INCOME_ENTRIES else KIND_EXPENSE_ENTRIES
         entries[kind] += rows
@@ -3291,15 +3289,15 @@ def account_table(state: dict, d_from: str, d_to: str, lang: str | None = None) 
         for iid in list(labels) + [i for i in found if i not in labels]:
             per = {aid: v for aid, v in found.get(iid, {}).items() if round(v[1], 2) != 0}
             if per:
-                items[kind].append((labels.get(iid, iid), page.get("name") or page.get("id"), per))
+                items[kind].append((labels.get(iid, iid), per))
 
     def amounts_line(kind, title, amounts):
-        cells = [title, None]
+        cells = [title]
         for aid in ids:
             cells += [None, float(amounts.get(aid) or 0)]
         return kind, cells + [None, sum(float(amounts.get(aid) or 0) for aid in ids)]
 
-    head = [xl("Item name", lang), xl("Type", lang)]
+    head = [xl("Item name", lang)]
     for name in [a.get("name") or a["id"] for a in accounts] + [xl("Total", lang)]:
         head += ["%s %s" % (name, xl("Count", lang).lower()), "%s %s" % (name, xl("Amount", lang).lower())]
 
@@ -3310,14 +3308,14 @@ def account_table(state: dict, d_from: str, d_to: str, lang: str | None = None) 
             (KIND_EXPENSE_ENTRIES, xl("Expenses", lang), xl("Total expenses", lang))):
         lines += [("section", [section]), ("head", head)]
         sums[kind] = {aid: 0.0 for aid in ids}
-        for label, type_name, per in items[kind]:
-            cells = [label, type_name]
+        for label, per in items[kind]:
+            cells = [label]
             for aid in ids:
                 cells += list(per.get(aid) or (None, None))
                 sums[kind][aid] += per.get(aid, (0, 0.0))[1]
             lines.append(("item", cells + [sum(v[0] for v in per.values()), sum(v[1] for v in per.values())]))
         counts = _bucket_by_account(state, entries[kind])
-        cells = [total_title, None]
+        cells = [total_title]
         for aid in ids:
             cells += [len(counts.get(aid) or []), sums[kind][aid]]
         lines.append(("total", cells + [len(entries[kind]), sum(sums[kind].values())]))
@@ -3351,8 +3349,8 @@ def add_summary_sheets(bk: "XBook", state: dict, lang: str) -> None:
         if sheet_head:
             sh.fit_width = True
             sh.orientation = "landscape"
-            sh.widths[1], sh.widths[2] = 34, 18
-            for col in range(3, 3 + 2 * (len(accounts) + 1)):
+            sh.widths[1] = 34
+            for col in range(2, 2 + 2 * (len(accounts) + 1)):
                 sh.widths[col] = 16
         sh.row(r, [("%s · %s" % (temple, heading) if temple and sheet_head else heading, s_title)])
         r += 1
@@ -3363,8 +3361,8 @@ def add_summary_sheets(bk: "XBook", state: dict, lang: str) -> None:
                 sh.row(r, cells, style=s_head)
             else:
                 text, money = plain[kind]
-                # Columns: A name, B type, then (count, amount) pairs, so amounts sit in even columns.
-                sh.row(r, cells, styles=[money if i >= 3 and i % 2 else text for i in range(len(cells))])
+                # Columns: A name, then (count, amount) pairs, so amounts sit in odd columns.
+                sh.row(r, cells, styles=[money if i >= 2 and not i % 2 else text for i in range(len(cells))])
             r += 1
         return r
 
@@ -3882,14 +3880,14 @@ def account_pivot_workbook(state: dict, spec: dict) -> bytes:
                     continue
                 if kind != "item":
                     cell.font = total_font
-                if i >= 3 and i % 2:
+                if i >= 2 and not i % 2:
                     cell.number_format = money_fmt
                     cell.alignment = Alignment(horizontal="right")
             r += 1
         r += 1
         widest = max(widest, len(lines[0][1]))
     for col in range(1, widest + 1):
-        ws.column_dimensions[get_column_letter(col)].width = {1: 34, 2: 18}.get(col, 16)
+        ws.column_dimensions[get_column_letter(col)].width = {1: 34}.get(col, 16)
     ws.page_setup.orientation = "landscape"
     ws.page_setup.fitToWidth = 1
     ws.page_setup.fitToHeight = 0
