@@ -116,43 +116,6 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  macos:
-    if: github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (startsWith(github.ref, 'refs/tags/release/') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
-    needs: check
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Read version
-        run: |
-          VERSION="${APP_REF#release/}"
-          if ! echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "Tag ${APP_REF} is not release/X.Y.Z"
-            exit 1
-          fi
-          echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Install and build
-        run: |
-          set -x
-          chmod +x build-mac.sh
-          ./build-mac.sh
-          test -d dist/TempleAccounts.app
-          mv dist/TempleAccounts.app "dist/TempleAccounts-${APP_VERSION}.app"
-          codesign --force --deep --sign - "dist/TempleAccounts-${APP_VERSION}.app"
-          xattr -cr "dist/TempleAccounts-${APP_VERSION}.app" || true
-          test -d "dist/TempleAccounts-${APP_VERSION}.app"
-          ditto -c -k --keepParent "dist/TempleAccounts-${APP_VERSION}.app" "dist/TempleAccounts-${APP_VERSION}.app.zip"
-          test -f "dist/TempleAccounts-${APP_VERSION}.app.zip"
-          ls -la dist
-      - uses: actions/upload-artifact@v4
-        with:
-          name: macos-app
-          path: dist/TempleAccounts-${{ env.APP_VERSION }}.app.zip
-          if-no-files-found: error
-          retention-days: 7
-
   linux:
     if: github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (startsWith(github.ref, 'refs/tags/release/') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
     needs: check
@@ -178,7 +141,7 @@ jobs:
 
   release:
     if: github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (startsWith(github.ref, 'refs/tags/release/') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
-    needs: [windows, macos, linux]
+    needs: [windows, linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -198,7 +161,6 @@ jobs:
           test -f "dist/TempleAccounts-${APP_VERSION}-Setup.exe"
           test -f "dist/TempleAccounts.msix"
           mv dist/TempleAccounts.msix "dist/TempleAccounts-${APP_VERSION}.msix"
-          test -f "dist/TempleAccounts-${APP_VERSION}.app.zip"
           test -f "dist/TempleAccounts-${APP_VERSION}-linux.deb"
       - name: Publish versioned release
         uses: softprops/action-gh-release@v2
@@ -212,7 +174,6 @@ jobs:
             dist/TempleAccounts-${{ env.APP_VERSION }}-windows.zip
             dist/TempleAccounts-${{ env.APP_VERSION }}-Setup.exe
             dist/TempleAccounts-${{ env.APP_VERSION }}.msix
-            dist/TempleAccounts-${{ env.APP_VERSION }}.app.zip
             dist/TempleAccounts-${{ env.APP_VERSION }}-linux.deb
           body: |
             Temple Accounts ${{ env.APP_VERSION }}
@@ -225,10 +186,7 @@ jobs:
 
             **Microsoft Store package:** TempleAccounts-${{ env.APP_VERSION }}.msix is the unsigned package submitted to Partner Center. It cannot be installed directly; end users use the Store or the Setup.exe.
 
-            **Mac (Apple Silicon):** [TempleAccounts-${{ env.APP_VERSION }}.app.zip](https://github.com/${{ github.repository }}/releases/download/release%2F${{ env.APP_VERSION }}/TempleAccounts-${{ env.APP_VERSION }}.app.zip)
-            Unzip and move **TempleAccounts-${{ env.APP_VERSION }}.app** to Applications (or any folder). First open: if macOS says it cannot be verified, go to System Settings → Privacy & Security → **Open Anyway**, or run `xattr -dr com.apple.quarantine /path/to/TempleAccounts-${{ env.APP_VERSION }}.app` once in Terminal. This build is ad-hoc signed (no Apple Developer ID).
-
-            The app opens in its own window. Data is stored in `data/` next to the app (Windows/Mac) or `~/Documents/Temple Accounts` when that folder is read-only (Store, Linux).
+            The app opens in its own window. Data is stored in `data/` next to the app (Windows) or `~/Documents/Temple Accounts` when that folder is read-only (Store, Linux).
 
             **Linux (Ubuntu/Debian/Mint):** [TempleAccounts-${{ env.APP_VERSION }}-linux.deb](https://github.com/${{ github.repository }}/releases/download/release%2F${{ env.APP_VERSION }}/TempleAccounts-${{ env.APP_VERSION }}-linux.deb). Install: `sudo apt install ./TempleAccounts-${{ env.APP_VERSION }}-linux.deb`.
 

@@ -43,11 +43,7 @@ https://github.com/vishnubalachandran596/Temple/releases/latest
 
 ## Mac app (Apple Silicon)
 
-https://github.com/vishnubalachandran596/Temple/releases/latest
-
-GitHub can only attach a file, so the download is `TempleAccounts.app` inside a zip. Unzip and double-click **TempleAccounts.app**. First time: right-click → Open if macOS blocks it.
-
-A signature Gatekeeper fully trusts needs a paid [Apple Developer](https://developer.apple.com) account (~$99/year) plus notarization. This Mac build is **ad-hoc signed** only.
+Mac builds are not published by GitHub Actions. On a Mac, clone the repo and run `./release.sh X.Y.Z` (any version number) to build `TempleAccounts.app`. It is ad-hoc signed only; if macOS blocks it, use System Settings → Privacy & Security → **Open Anyway**.
 
 ## Architecture (short)
 
@@ -57,9 +53,9 @@ Code map, HTTP API, data model and feature index: [AGENTS.md](AGENTS.md) → *Ar
 
 Tests: `python -m pytest tests -q`.
 
-Each push to `main` rebuilds the **snapshot** pre-release (`TempleAccounts-windows.zip` / `TempleAccounts.app.zip`).
+Each push to `main` rebuilds the **snapshot** pre-release (Windows and Linux).
 
-Tag `release/x.y.z` (the tag name is the version; there is no VERSION file) runs a **separate** workflow and publishes versioned files (`TempleAccounts-1.0.0-windows.zip` / `TempleAccounts-1.0.0.app.zip`).
+Tag `release/x.y.z` (the tag name is the version; there is no VERSION file) runs a **separate** workflow and publishes versioned files for Windows and Linux.
 
 Local Windows (Git Bash): `./build.sh`  
 Local Mac: `./build-mac.sh` (writes `dist/TempleAccounts.app`)

@@ -149,9 +149,9 @@ Free and open source under the MIT licence (`LICENSE`). There is no activation, 
 When bumping a release:
 
 1. Nothing to edit: the version is read from the branch/tag name at build time (`scripts/version.py`); `app.py` reports `dev` when run from source. Never add a VERSION file or an `APP_VERSION = "1.x.y"` literal back.
-2. Push to `main`. That builds `TempleAccounts-windows.zip` + `TempleAccounts.app.zip` and the other files and moves the `snapshot` tag and pre-release to the new commit. Those builds show no version (installer metadata carries the placeholder 0.0.1); only `release/X.Y.Z` tag releases are versioned.
+2. Push to `main`. That builds the Windows and Linux files and moves the `snapshot` tag and pre-release to the new commit. Those builds show no version (installer metadata carries the placeholder 0.0.1); only `release/X.Y.Z` tag releases are versioned.
 To release without making a tag by hand: **Actions → Release versioned apps → Run workflow** on `main` and type the version (`X.Y.Z`). It builds, creates the `release/X.Y.Z` tag and release, marks it latest and moves the `latest` tag.
-3. Or tag `release/1.1.0` (exactly `release/X.Y.Z`, no suffix; the tag name is the version) and push the tag (ships `TempleAccounts-1.1.0-windows.zip` + `TempleAccounts-1.1.0.app.zip`). Re-releasing an existing tag means force-moving it; the repo's push policy may refuse that, in which case delete the tag on GitHub first.
+3. Or tag `release/1.1.0` (exactly `release/X.Y.Z`, no suffix; the tag name is the version) and push the tag (ships `TempleAccounts-1.1.0-windows.zip` and the other Windows and Linux files). Re-releasing an existing tag means force-moving it; the repo's push policy may refuse that, in which case delete the tag on GitHub first.
 4. Only a change of the **major** number invalidates existing keys.
 
 ---
@@ -214,16 +214,15 @@ Two GitHub Actions (do not merge them):
 
 | Trigger | Workflow | Artifacts |
 |---------|----------|-----------|
-| Push to `main` | **Build apps** (`build-windows.yml`) | `TempleAccounts-windows.zip`, `TempleAccounts.app.zip` on pre-release `snapshot` |
-| Tag `release/x.y.z` (the tag name is the version) | **Release versioned apps** (`release.yml`) | `TempleAccounts-x.y.z-windows.zip`, `TempleAccounts-x.y.z.app.zip` |
+| Push to `main` | **Build apps** (`build-windows.yml`) | Windows zip, Setup.exe, MSIX and Linux .deb on pre-release `snapshot` |
+| Tag `release/x.y.z` (the tag name is the version) | **Release versioned apps** (`release.yml`) | The same files, named with `x.y.z` |
 
 After a tag release publishes, `release.yml` deletes the files of all but the **two newest versioned releases** (release pages and tags stay; `snapshot` is not touched).
 
-GitHub Releases can only attach files, so the Mac job zips the `.app` with `ditto -c -k --keepParent` (do not upload a raw `.app` folder as an artifact). Local Mac build must not zip. The download is a zip that contains the `.app`.
+**Mac apps are not built in Actions** (GitHub's Mac queue is slow). On a Mac run `./release.sh X.Y.Z` or `./build-mac.sh`; to publish one, zip the `.app` with `ditto -c -k --keepParent` and attach it to the release by hand.
 
 - Latest release (versioned files): https://github.com/vishnubalachandran596/Temple/releases/latest
 - Snapshot Windows: https://github.com/vishnubalachandran596/Temple/releases/download/snapshot/TempleAccounts-windows.zip
-- Snapshot Mac: https://github.com/vishnubalachandran596/Temple/releases/download/snapshot/TempleAccounts.app.zip
 
 ---
 

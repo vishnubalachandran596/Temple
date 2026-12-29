@@ -114,7 +114,8 @@ def test_release_builds_do_not_run_tests():
         assert "pytest" not in text, f"{name} runs tests; the suite is manual only"
         jobs = _jobs(_lines(wf))
         assert "tests" not in jobs, f"{name} has a tests job"
-        for platform in ("windows", "macos", "linux"):
+        assert "macos" not in jobs, f"{name}: Mac apps are built locally (build-mac.sh), not in Actions"
+        for platform in ("windows", "linux"):
             body = "\n".join(jobs[platform])
             assert not re.search(r"needs:.*\btests\b", body), f"{name}: {platform} waits on tests"
 
