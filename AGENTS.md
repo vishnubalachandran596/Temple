@@ -53,7 +53,7 @@ state.json  operating.xlsx
 | `build.sh` | Local Windows build (folder `dist/TempleAccounts/`) |
 | `build-mac.sh` | Local Mac `.app` (`TempleAccounts.app`) |
 | `TempleAccounts.spec` | Mac onedir bundle |
-| `.github/workflows/build-windows.yml` | Job **Build apps** — push to a `release/**` branch → tag `latest` (never `main`) |
+| `.github/workflows/build-windows.yml` | Job **Build apps** — push to `main` → tag `latest` |
 | `.github/workflows/release.yml` | Job **Release versioned apps** — tag `release/x.y.z` |
 
 **Stack:** one Python file + vanilla web. Python **stdlib HTTP**. Dependencies (`requirements.txt`): `openpyxl` (reading workbooks), `pywebview` (native window, Windows/Mac only), `pyinstaller` (builds). Excel is **written** by the app's own raw-XML writer, not openpyxl.
@@ -149,7 +149,7 @@ Free and open source under the MIT licence (`LICENSE`). There is no activation, 
 When bumping a release:
 
 1. Nothing to edit: the version is read from the branch/tag name at build time (`scripts/version.py`); `app.py` reports `dev` when run from source. Never add a VERSION file or an `APP_VERSION = "1.x.y"` literal back.
-2. Commit on `main`, then push that commit to a **release branch named `release/X.Y.Z` plus an optional suffix** (`git push origin main:release/1.1.0-latest`; the suffix keeps it from sharing the tag's name). The version inside the app is the `X.Y.Z` part. A branch that does not start `release/X.Y.Z` fails the build on purpose — this ships unversioned `latest`: `TempleAccounts-windows.zip` + `TempleAccounts.app.zip`. Pushing `main` alone builds nothing.
+2. Push to `main`. That builds `TempleAccounts-windows.zip` + `TempleAccounts.app.zip` and the other files and moves the `latest` tag and release to the new commit. The version inside those builds is the newest `release/X.Y.Z` tag (1.7.0 before the first one).
 3. Tag `release/1.1.0` (exactly `release/X.Y.Z`, no suffix; the tag name is the version) and push the tag (ships `TempleAccounts-1.1.0-windows.zip` + `TempleAccounts-1.1.0.app.zip`). Re-releasing an existing tag means force-moving it; the repo's push policy may refuse that, in which case delete the tag on GitHub first.
 4. Only a change of the **major** number invalidates existing keys.
 
@@ -207,13 +207,13 @@ When bumping a release:
 - `app_dir()`: inside `.app/Contents/MacOS/` return the folder that **contains** the `.app`.
 - Set `NSSupportsAutomaticTermination` and `NSSupportsSuddenTermination` to false. On Mac, open **Google Chrome** when it is installed.
 
-**CI rule: Actions build from release branches/tags only, never from `main`.** Builds are slow, so they stay off `main`. `build-windows.yml` triggers on `release/**` branch pushes, `release.yml` on `release/*` tags, and every job in those workflows carries an `if: startsWith(github.ref, ...)` guard so a manual dispatch from another branch does nothing. Those builds do not run the test suite. `test-manual.yml` is `workflow_dispatch` only (no push, pull request or schedule): it runs the full suite, prints every result at the end, and builds nothing, so it can be started by hand from `main` before a release is cut. `tests/test_ci_guard.py` enforces this. Run it before pushing any change under `.github/`.
+**CI rule: `build-windows.yml` runs on every push to `main`; `release.yml` runs on `release/*` tags.** Nothing runs on a schedule or on pull requests, and every job carries an `if:` guard on its ref. Those builds do not run the test suite. `test-manual.yml` is `workflow_dispatch` only: it runs the full suite and builds nothing, so run it (or `pytest` locally) before pushing to `main`. `tests/test_ci_guard.py` enforces this. Run it before pushing any change under `.github/`.
 
 Two GitHub Actions (do not merge them):
 
 | Trigger | Workflow | Artifacts |
 |---------|----------|-----------|
-| Push to a `release/**` branch | **Build apps** (`build-windows.yml`) | `TempleAccounts-windows.zip`, `TempleAccounts.app.zip` on tag `latest` |
+| Push to `main` | **Build apps** (`build-windows.yml`) | `TempleAccounts-windows.zip`, `TempleAccounts.app.zip` on tag `latest` |
 | Tag `release/x.y.z` (the tag name is the version) | **Release versioned apps** (`release.yml`) | `TempleAccounts-x.y.z-windows.zip`, `TempleAccounts-x.y.z.app.zip` |
 
 After a tag release publishes, `release.yml` deletes the files of all but the **two newest versioned releases** (release pages and tags stay; `latest` is not touched).

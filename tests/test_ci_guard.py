@@ -1,11 +1,8 @@
-"""Guard for the CI cost rule (AGENTS.md "Packaging and releases").
+"""Guard for the CI rule (AGENTS.md "Packaging and releases").
 
-This repo is private, so every Actions minute is billed (Windows 2x, macOS
-10x). A workflow that triggers on main, on every branch, or on a schedule
-quietly burns money (this happened once with tests.yml). These tests read
-the workflow files as text and fail if any of them could run outside
-`release/**` branches or `release/*` tags, or if any job lacks the guard.
-No YAML library needed.
+The app build runs on pushes to `main`; versioned releases run on `release/*`
+tags. Nothing runs on a schedule, on pull requests or on every branch. These
+tests read the workflow files as text. No YAML library needed.
 """
 import re
 from pathlib import Path
@@ -71,7 +68,11 @@ def _manual_tests_only(path, lines) -> bool:
     return True
 
 
-def test_triggers_are_release_only():
+# The only refs each build workflow may run from.
+ALLOWED = {"build-windows.yml": ("main", "github.ref == 'refs/heads/main'"), "release.yml": ("release/", "release/")}
+
+
+def test_triggers_are_limited():
     for wf in WORKFLOWS:
         lines = _lines(wf)
         if _manual_tests_only(wf, lines):
@@ -80,19 +81,20 @@ def test_triggers_are_release_only():
         text = "\n".join(block)
         assert block, f"{wf.name}: could not read the `on:` block"
         assert "schedule:" not in text, f"{wf.name}: scheduled runs are not allowed"
-        for event in ("push", "pull_request"):
+        assert "pull_request" not in text, f"{wf.name}: pull_request runs are not allowed"
+        for event in ("push",):
             if re.search(rf"^\s+{event}:\s*$", text, re.M):
                 m = re.search(rf"^\s+{event}:\s*\n((?:\s{{4,}}.*\n?)*)", text, re.M)
                 body = m.group(1) if m else ""
                 has_filter = re.search(r"(branches|tags):", body)
                 assert has_filter, f"{wf.name}: `{event}` has no branches/tags filter (runs on every branch)"
                 for pat in re.findall(r"""["']([^"']+)["']""", body):
-                    assert pat.startswith("release/"), f"{wf.name}: `{event}` filter {pat!r} is not release/**"
+                    assert pat.startswith(ALLOWED[wf.name][0]), f"{wf.name}: `{event}` filter {pat!r} is not allowed"
             elif re.search(rf"^\s+{event}:", text, re.M):
                 raise AssertionError(f"{wf.name}: `{event}` must be written as a mapping with a release filter")
 
 
-def test_every_job_has_release_guard():
+def test_every_job_has_ref_guard():
     for wf in WORKFLOWS:
         lines = _lines(wf)
         if _manual_tests_only(wf, lines):
@@ -101,7 +103,7 @@ def test_every_job_has_release_guard():
         assert jobs, f"{wf.name}: no jobs found"
         for name, body in jobs.items():
             guard = next((ln for ln in body if re.match(r"^    if:", ln)), "")
-            assert "release/" in guard, f"{wf.name}: job {name!r} lacks an `if:` guard on release/ refs"
+            assert ALLOWED[wf.name][1] in guard, f"{wf.name}: job {name!r} lacks its ref `if:` guard"
 
 
 def test_release_builds_do_not_run_tests():

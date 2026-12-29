@@ -34,7 +34,7 @@ You are the Temple Accounts expert. Answer fast, from the repo's own docs. Do no
 - Export writes a new workbook. It never overwrites `operating.xlsx`. From/To filters views and export only.
 - Orders/Expenses have Daily/Monthly/Yearly views (add only in Daily). Pivots: Daily/Monthly/Yearly. Combine Data merges another Temple workbook after full checks and a backup. Export shows a loader. The ക button is a Malayalam keyboard for fixing names. Excel tab order is Settings, Accounts, Payment methods, item sheets, entry sheets, Pivots, then the month sheets. There is no Transactions sheet.
 - Code map, API table, data model and feature index: `AGENTS.md` → Architecture. Tests: `python -m pytest tests -q`.
-- Two releases: push to a `release/**` branch (never `main`) gives `latest`; tag `release/x.y.z` (the tag name is the version) gives versioned files. Release builds do not run tests. `test-manual.yml` is the only test run: start it by hand from any branch, including `main`. It prints every result at the end and does not build apps.
+- Two releases: push to `main` gives `latest`; tag `release/x.y.z` (the tag name is the version) gives versioned files. Release builds do not run tests. `test-manual.yml` is the only test run: start it by hand from any branch, including `main`. It prints every result at the end and does not build apps.
 
 ## Guardrails to repeat when relevant
 

@@ -48,3 +48,9 @@ def test_source_run_reports_dev():
     stamped = (ROOT / "app_version.py").exists()
     if not stamped:
         assert out.stdout.strip().endswith("dev"), out.stderr
+
+
+def test_app_ref_names_the_version_for_main_builds(monkeypatch):
+    monkeypatch.setenv("GITHUB_REF_NAME", "main")
+    monkeypatch.setenv("APP_REF", "release/1.7.0")
+    assert version.from_ref(version.default_ref()) == "1.7.0"

@@ -1,12 +1,11 @@
 name: Build apps
 
-# CI rule (AGENTS.md "Packaging and releases"): this repo is private, and a full
-# build (Windows 2x + macOS 10x minutes) is expensive. It runs only from
-# `release/**` branches, never from `main`, PRs or other branches; every job
-# is guarded the same way so a manual dispatch elsewhere does nothing.
+# CI rule (AGENTS.md "Packaging and releases"): every push to `main` builds the
+# apps and moves the `latest` tag and release to that commit. Every job is
+# guarded on the ref so a manual dispatch from another branch does nothing.
 on:
   push:
-    branches: ["release/**"]
+    branches: ["main"]
   workflow_dispatch:
 
 concurrency:
@@ -17,8 +16,24 @@ permissions:
   contents: write
 
 jobs:
+  # main carries no version in its name: use the newest release/X.Y.Z tag (1.7.0 before the first one).
+  version:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      ref: ${{ steps.pick.outputs.ref }}
+    steps:
+      - id: pick
+        run: |
+          v=$(git ls-remote --tags --refs "https://github.com/${{ github.repository }}" |
+            sed -n 's#.*refs/tags/release/\([0-9]*\.[0-9]*\.[0-9]*\)$#\1#p' | sort -V | tail -n1)
+          echo "ref=release/${v:-1.7.0}" >> "$GITHUB_OUTPUT"
+
   windows:
-    if: startsWith(github.ref, 'refs/heads/release/')
+    if: github.ref == 'refs/heads/main'
+    needs: version
+    env:
+      APP_REF: ${{ needs.version.outputs.ref }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -34,7 +49,7 @@ jobs:
           # Compile PyInstaller's bootloader here (MSVC is on the runner): the prebuilt one is what antivirus engines flag.
           .\.venv\Scripts\pip install --no-binary pyinstaller "pyinstaller==6.14.2"
           if ($LASTEXITCODE -ne 0) { .\.venv\Scripts\pip install "pyinstaller==6.14.2" }
-          .\.venv\Scripts\python scripts/version.py stamp   # version = branch name release/X.Y.Z
+          .\.venv\Scripts\python scripts/version.py stamp   # version from APP_REF
           .\.venv\Scripts\python scripts/make_version_info.py version_info.txt
           .\.venv\Scripts\pyinstaller --noconfirm --clean --onedir --noconsole --name TempleAccounts --version-file version_info.txt --hidden-import openpyxl.cell._writer --add-data "web;web" app.py
           if (-not (Test-Path dist\TempleAccounts\TempleAccounts.exe)) { throw "exe was not built" }
@@ -80,7 +95,10 @@ jobs:
           retention-days: 7
 
   macos:
-    if: startsWith(github.ref, 'refs/heads/release/')
+    if: github.ref == 'refs/heads/main'
+    needs: version
+    env:
+      APP_REF: ${{ needs.version.outputs.ref }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -105,7 +123,10 @@ jobs:
           retention-days: 7
 
   linux:
-    if: startsWith(github.ref, 'refs/heads/release/')
+    if: github.ref == 'refs/heads/main'
+    needs: version
+    env:
+      APP_REF: ${{ needs.version.outputs.ref }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -123,7 +144,7 @@ jobs:
           retention-days: 7
 
   release:
-    if: startsWith(github.ref, 'refs/heads/release/')
+    if: github.ref == 'refs/heads/main'
     needs: [windows, macos, linux]
     runs-on: ubuntu-latest
     steps:
@@ -139,6 +160,14 @@ jobs:
           test -f dist/TempleAccounts.msix
           test -f dist/TempleAccounts.app.zip
           test -f dist/TempleAccounts-linux.deb
+      # softprops updates an existing release but leaves its tag where it was.
+      - name: Move the latest tag to this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/latest" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/latest" -f sha="$GITHUB_SHA" -F force=true >/dev/null
+          fi
       - name: Publish downloadable release
         uses: softprops/action-gh-release@v2
         with:

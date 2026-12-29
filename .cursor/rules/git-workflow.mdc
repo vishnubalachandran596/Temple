@@ -9,4 +9,4 @@ alwaysApply: true
 - **Before coding:** follow `.cursor/rules/memory-and-sync.mdc` (Mem0 + `git fetch` / `git pull origin main`).
 - **After changes:** commit on `main` and **`git push origin main`** when the user requests a change or when finishing that work. Never force-push `main`, except an owner-requested history reset.
 - **Cleanup:** do not leave `cursor/*` or other task branches on the remote; delete them after pushing the same commits to `main`.
-- **Releases:** versioned builds still use `release/**` branches and `release/x.y.z` tags per **AGENTS.md** — that is separate from day-to-day app commits on `main`.
+- **Releases:** every push to `main` builds `latest`; versioned builds use `release/x.y.z` tags per **AGENTS.md** — that is separate from day-to-day app commits on `main`.
