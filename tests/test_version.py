@@ -53,3 +53,9 @@ def test_source_run_reports_dev():
 def test_main_builds_have_no_version():
     assert version.from_ref("main") == version.NO_VERSION
     assert f'APP_VERSION == "{version.NO_VERSION}"' in (ROOT / "app.py").read_text(encoding="utf-8")
+
+
+def test_app_ref_wins_over_the_branch_name(monkeypatch):
+    monkeypatch.setenv("GITHUB_REF_NAME", "main")
+    monkeypatch.setenv("APP_REF", "release/1.7.1")
+    assert version.from_ref(version.default_ref()) == "1.7.1"

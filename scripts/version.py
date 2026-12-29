@@ -37,7 +37,8 @@ def from_ref(ref):
 
 
 def default_ref():
-    ref = os.environ.get("GITHUB_REF_NAME", "").strip()
+    # APP_REF names the release when the workflow is run by hand from main (GITHUB_* cannot be overridden).
+    ref = os.environ.get("APP_REF", "").strip() or os.environ.get("GITHUB_REF_NAME", "").strip()
     if ref:
         return ref
     out = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=ROOT, capture_output=True, text=True)

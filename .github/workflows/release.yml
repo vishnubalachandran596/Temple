@@ -1,28 +1,58 @@
 name: Release versioned apps
 
-# Runs only for `release/*` tags (never from main or other branches). Every job
-# is guarded on the tag ref so a manual dispatch elsewhere does nothing.
+# Two ways to release: push a `release/X.Y.Z` tag, or run this workflow by hand on
+# `main` with a version number, which builds main and creates that tag and release.
+# Every job is guarded on the ref so a manual dispatch from another branch does nothing.
 on:
   push:
     tags:
       - "release/*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, for example 1.7.1"
+        required: true
+        type: string
 
 permissions:
   contents: write
 
+env:
+  # The one source of the version and tag for every job: release/X.Y.Z.
+  APP_REF: ${{ github.event_name == 'workflow_dispatch' && format('release/{0}', inputs.version) || github.ref_name }}
+
 jobs:
+  check:
+    if: startsWith(github.ref, 'refs/tags/release/') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! echo "$APP_REF" | grep -Eq '^release/[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Version must be X.Y.Z, got ${APP_REF#release/}"
+            exit 1
+          fi
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] &&
+             gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$APP_REF" >/dev/null 2>&1; then
+            echo "::error::Tag $APP_REF already exists. Pick a new version."
+            exit 1
+          fi
+
   windows:
-    if: startsWith(github.ref, 'refs/tags/release/')
+    if: startsWith(github.ref, 'refs/tags/release/') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    needs: check
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Read version from tag
+      - name: Read version
         shell: bash
         run: |
           # The tag name is the only source of the version (release/X.Y.Z); no file in git holds it.
-          VERSION="${GITHUB_REF_NAME#release/}"
+          VERSION="${APP_REF#release/}"
           if ! echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "Tag ${GITHUB_REF_NAME} is not release/X.Y.Z"
+            echo "Tag ${APP_REF} is not release/X.Y.Z"
             exit 1
           fi
           echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
@@ -87,15 +117,16 @@ jobs:
           retention-days: 7
 
   macos:
-    if: startsWith(github.ref, 'refs/tags/release/')
+    if: startsWith(github.ref, 'refs/tags/release/') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    needs: check
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Read version from tag
+      - name: Read version
         run: |
-          VERSION="${GITHUB_REF_NAME#release/}"
+          VERSION="${APP_REF#release/}"
           if ! echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "Tag ${GITHUB_REF_NAME} is not release/X.Y.Z"
+            echo "Tag ${APP_REF} is not release/X.Y.Z"
             exit 1
           fi
           echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
@@ -123,13 +154,14 @@ jobs:
           retention-days: 7
 
   linux:
-    if: startsWith(github.ref, 'refs/tags/release/')
+    if: startsWith(github.ref, 'refs/tags/release/') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    needs: check
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Read version from tag
+      - name: Read version
         run: |
-          TAG="${GITHUB_REF_NAME}"
+          TAG="${APP_REF}"
           echo "APP_VERSION=${TAG#release/}" >> "$GITHUB_ENV"
       - name: Build .deb
         run: |
@@ -145,14 +177,14 @@ jobs:
           retention-days: 7
 
   release:
-    if: startsWith(github.ref, 'refs/tags/release/')
+    if: startsWith(github.ref, 'refs/tags/release/') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     needs: [windows, macos, linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Read version from tag
+      - name: Read version
         run: |
-          TAG="${GITHUB_REF_NAME}"
+          TAG="${APP_REF}"
           VERSION="${TAG#release/}"
           echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
@@ -171,7 +203,7 @@ jobs:
       - name: Publish versioned release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_name }}
+          tag_name: ${{ env.APP_REF }}
           name: ${{ env.APP_VERSION }}
           target_commitish: ${{ github.sha }}
           make_latest: true
@@ -199,6 +231,16 @@ jobs:
             The app opens in its own window. Data is stored in `data/` next to the app (Windows/Mac) or `~/Documents/Temple Accounts` when that folder is read-only (Store, Linux).
 
             **Linux (Ubuntu/Debian/Mint):** [TempleAccounts-${{ env.APP_VERSION }}-linux.deb](https://github.com/${{ github.repository }}/releases/download/release%2F${{ env.APP_VERSION }}/TempleAccounts-${{ env.APP_VERSION }}-linux.deb). Install: `sudo apt install ./TempleAccounts-${{ env.APP_VERSION }}-linux.deb`.
+
+      - name: Point the latest tag at this release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/latest" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/latest" -f sha="$GITHUB_SHA" -F force=true >/dev/null
+          else
+            gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref=refs/tags/latest -f sha="$GITHUB_SHA" >/dev/null
+          fi
 
       # Only the two newest versions keep their files. Release pages and tags stay; `snapshot` is never touched.
       - name: Remove files from older versioned releases
