@@ -208,7 +208,7 @@ To release without making a tag by hand: **Actions â†’ Release versioned apps â†
 - `app_dir()`: inside `.app/Contents/MacOS/` return the folder that **contains** the `.app`.
 - Set `NSSupportsAutomaticTermination` and `NSSupportsSuddenTermination` to false. On Mac, open **Google Chrome** when it is installed.
 
-**CI rule: `build-windows.yml` runs on every push to `main`; `release.yml` runs on `release/*` tags.** Nothing runs on a schedule or on pull requests, and every job carries an `if:` guard on its ref. Those builds do not run the test suite. `test-manual.yml` is `workflow_dispatch` only: it runs the full suite and builds nothing, so run it (or `pytest` locally) before pushing to `main`. `tests/test_ci_guard.py` enforces this. Run it before pushing any change under `.github/`.
+**CI rule: `build-windows.yml` runs on every push to `main`; `release.yml` runs on `release/*` tags.** Nothing runs on a schedule or on pull requests, and every job carries an `if:` guard on its ref. Those builds do not run the test suite. `test-manual.yml` is `workflow_dispatch` only: it runs the full suite and builds nothing, so run it (or `pytest` locally) before pushing to `main`. Every job, in every workflow, also runs only for the repository owner (`github.actor` and `github.triggering_actor`); keep that check on any new job. `tests/test_ci_guard.py` enforces this. Run it before pushing any change under `.github/`.
 
 Two GitHub Actions (do not merge them):
 

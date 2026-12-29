@@ -23,7 +23,7 @@ env:
 
 jobs:
   check:
-    if: startsWith(github.ref, 'refs/tags/release/') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    if: github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (startsWith(github.ref, 'refs/tags/release/') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-latest
     steps:
       - name: Check the version
@@ -41,7 +41,7 @@ jobs:
           fi
 
   windows:
-    if: startsWith(github.ref, 'refs/tags/release/') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    if: github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (startsWith(github.ref, 'refs/tags/release/') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
     needs: check
     runs-on: windows-latest
     steps:
@@ -117,7 +117,7 @@ jobs:
           retention-days: 7
 
   macos:
-    if: startsWith(github.ref, 'refs/tags/release/') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    if: github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (startsWith(github.ref, 'refs/tags/release/') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
     needs: check
     runs-on: macos-latest
     steps:
@@ -154,7 +154,7 @@ jobs:
           retention-days: 7
 
   linux:
-    if: startsWith(github.ref, 'refs/tags/release/') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    if: github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (startsWith(github.ref, 'refs/tags/release/') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
     needs: check
     runs-on: ubuntu-latest
     steps:
@@ -177,7 +177,7 @@ jobs:
           retention-days: 7
 
   release:
-    if: startsWith(github.ref, 'refs/tags/release/') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    if: github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (startsWith(github.ref, 'refs/tags/release/') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
     needs: [windows, macos, linux]
     runs-on: ubuntu-latest
     steps:

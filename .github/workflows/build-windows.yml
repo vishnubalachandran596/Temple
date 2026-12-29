@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   windows:
-    if: github.ref == 'refs/heads/main'
+    if: github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (github.ref == 'refs/heads/main')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -79,7 +79,7 @@ jobs:
           retention-days: 7
 
   macos:
-    if: github.ref == 'refs/heads/main'
+    if: github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (github.ref == 'refs/heads/main')
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -104,7 +104,7 @@ jobs:
           retention-days: 7
 
   linux:
-    if: github.ref == 'refs/heads/main'
+    if: github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -122,7 +122,7 @@ jobs:
           retention-days: 7
 
   release:
-    if: github.ref == 'refs/heads/main'
+    if: github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (github.ref == 'refs/heads/main')
     needs: [windows, macos, linux]
     runs-on: ubuntu-latest
     steps:

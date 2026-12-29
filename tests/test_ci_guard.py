@@ -117,3 +117,11 @@ def test_release_builds_do_not_run_tests():
         for platform in ("windows", "macos", "linux"):
             body = "\n".join(jobs[platform])
             assert not re.search(r"needs:.*\btests\b", body), f"{name}: {platform} waits on tests"
+
+
+def test_every_job_runs_only_for_the_owner():
+    for wf in WORKFLOWS:
+        for name, body in _jobs(_lines(wf)).items():
+            guard = next((ln for ln in body if re.match(r"^    if:", ln)), "")
+            for actor in ("github.actor", "github.triggering_actor"):
+                assert f"{actor} == github.repository_owner" in guard, f"{wf.name}: job {name!r} is not owner-only"
