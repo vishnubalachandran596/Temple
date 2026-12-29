@@ -53,7 +53,7 @@ state.json  operating.xlsx
 | `build.sh` | Local Windows build (folder `dist/TempleAccounts/`) |
 | `build-mac.sh` | Local Mac `.app` (`TempleAccounts.app`) |
 | `TempleAccounts.spec` | Mac onedir bundle |
-| `.github/workflows/build-windows.yml` | Job **Build apps** — push to `main` → tag `latest` |
+| `.github/workflows/build-windows.yml` | Job **Build apps** — push to `main` → tag `snapshot` |
 | `.github/workflows/release.yml` | Job **Release versioned apps** — tag `release/x.y.z` |
 
 **Stack:** one Python file + vanilla web. Python **stdlib HTTP**. Dependencies (`requirements.txt`): `openpyxl` (reading workbooks), `pywebview` (native window, Windows/Mac only), `pyinstaller` (builds). Excel is **written** by the app's own raw-XML writer, not openpyxl.
@@ -129,7 +129,7 @@ Seeded masters are empty. Opening cash/bank start at 0. Header **From / To** is 
 | English/Malayalam display, transliteration, Malayalam keyboard (ക) | *Product rules* |
 | Single tab (BroadcastChannel) and single process (port bind) | *UI conventions* |
 | Quit button, logging to `temple.log` when windowed | *Packaging* |
-| Builds and releases (`latest` on push, versioned on tag) | *Packaging and releases* |
+| Builds and releases (`snapshot` on push to main, versioned and latest on tag) | *Packaging and releases* |
 
 ### Testing
 
@@ -149,7 +149,7 @@ Free and open source under the MIT licence (`LICENSE`). There is no activation, 
 When bumping a release:
 
 1. Nothing to edit: the version is read from the branch/tag name at build time (`scripts/version.py`); `app.py` reports `dev` when run from source. Never add a VERSION file or an `APP_VERSION = "1.x.y"` literal back.
-2. Push to `main`. That builds `TempleAccounts-windows.zip` + `TempleAccounts.app.zip` and the other files and moves the `latest` tag and release to the new commit. Those builds show no version (installer metadata carries the placeholder 0.0.1); only `release/X.Y.Z` tag releases are versioned.
+2. Push to `main`. That builds `TempleAccounts-windows.zip` + `TempleAccounts.app.zip` and the other files and moves the `snapshot` tag and pre-release to the new commit. Those builds show no version (installer metadata carries the placeholder 0.0.1); only `release/X.Y.Z` tag releases are versioned.
 3. Tag `release/1.1.0` (exactly `release/X.Y.Z`, no suffix; the tag name is the version) and push the tag (ships `TempleAccounts-1.1.0-windows.zip` + `TempleAccounts-1.1.0.app.zip`). Re-releasing an existing tag means force-moving it; the repo's push policy may refuse that, in which case delete the tag on GitHub first.
 4. Only a change of the **major** number invalidates existing keys.
 
@@ -213,15 +213,16 @@ Two GitHub Actions (do not merge them):
 
 | Trigger | Workflow | Artifacts |
 |---------|----------|-----------|
-| Push to `main` | **Build apps** (`build-windows.yml`) | `TempleAccounts-windows.zip`, `TempleAccounts.app.zip` on tag `latest` |
+| Push to `main` | **Build apps** (`build-windows.yml`) | `TempleAccounts-windows.zip`, `TempleAccounts.app.zip` on pre-release `snapshot` |
 | Tag `release/x.y.z` (the tag name is the version) | **Release versioned apps** (`release.yml`) | `TempleAccounts-x.y.z-windows.zip`, `TempleAccounts-x.y.z.app.zip` |
 
-After a tag release publishes, `release.yml` deletes the files of all but the **two newest versioned releases** (release pages and tags stay; `latest` is not touched).
+After a tag release publishes, `release.yml` deletes the files of all but the **two newest versioned releases** (release pages and tags stay; `snapshot` is not touched).
 
 GitHub Releases can only attach files, so the Mac job zips the `.app` with `ditto -c -k --keepParent` (do not upload a raw `.app` folder as an artifact). Local Mac build must not zip. The download is a zip that contains the `.app`.
 
-- Latest Windows: https://github.com/vishnubalachandran596/Temple/releases/latest/download/TempleAccounts-windows.zip
-- Latest Mac: https://github.com/vishnubalachandran596/Temple/releases/latest/download/TempleAccounts.app.zip
+- Latest release (versioned files): https://github.com/vishnubalachandran596/Temple/releases/latest
+- Snapshot Windows: https://github.com/vishnubalachandran596/Temple/releases/download/snapshot/TempleAccounts-windows.zip
+- Snapshot Mac: https://github.com/vishnubalachandran596/Temple/releases/download/snapshot/TempleAccounts.app.zip
 
 ---
 

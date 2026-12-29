@@ -39,11 +39,11 @@ python3 app.py
 
 ## Windows exe
 
-https://github.com/vishnubalachandran596/Temple/releases/latest/download/TempleAccounts-windows.zip
+https://github.com/vishnubalachandran596/Temple/releases/latest
 
 ## Mac app (Apple Silicon)
 
-https://github.com/vishnubalachandran596/Temple/releases/latest/download/TempleAccounts.app.zip
+https://github.com/vishnubalachandran596/Temple/releases/latest
 
 GitHub can only attach a file, so the download is `TempleAccounts.app` inside a zip. Unzip and double-click **TempleAccounts.app**. First time: right-click → Open if macOS blocks it.
 
@@ -57,7 +57,7 @@ Code map, HTTP API, data model and feature index: [AGENTS.md](AGENTS.md) → *Ar
 
 Tests: `python -m pytest tests -q`.
 
-Each push to `main` rebuilds **latest** (`TempleAccounts-windows.zip` / `TempleAccounts.app.zip`).
+Each push to `main` rebuilds the **snapshot** pre-release (`TempleAccounts-windows.zip` / `TempleAccounts.app.zip`).
 
 Tag `release/x.y.z` (the tag name is the version; there is no VERSION file) runs a **separate** workflow and publishes versioned files (`TempleAccounts-1.0.0-windows.zip` / `TempleAccounts-1.0.0.app.zip`).
 

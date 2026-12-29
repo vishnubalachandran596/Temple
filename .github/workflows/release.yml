@@ -174,7 +174,7 @@ jobs:
           tag_name: ${{ github.ref_name }}
           name: ${{ env.APP_VERSION }}
           target_commitish: ${{ github.sha }}
-          make_latest: false
+          make_latest: true
           fail_on_unmatched_files: true
           files: |
             dist/TempleAccounts-${{ env.APP_VERSION }}-windows.zip
@@ -200,7 +200,7 @@ jobs:
 
             **Linux (Ubuntu/Debian/Mint):** [TempleAccounts-${{ env.APP_VERSION }}-linux.deb](https://github.com/${{ github.repository }}/releases/download/release%2F${{ env.APP_VERSION }}/TempleAccounts-${{ env.APP_VERSION }}-linux.deb). Install: `sudo apt install ./TempleAccounts-${{ env.APP_VERSION }}-linux.deb`.
 
-      # Only the two newest versions keep their files. Release pages and tags stay; `latest` is never touched.
+      # Only the two newest versions keep their files. Release pages and tags stay; `snapshot` is never touched.
       - name: Remove files from older versioned releases
         env:
           GH_TOKEN: ${{ github.token }}

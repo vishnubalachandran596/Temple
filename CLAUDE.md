@@ -4,7 +4,7 @@ Read **[AGENTS.md](AGENTS.md)** before any change. That file is the source of tr
 
 **Licence:** MIT (`LICENSE`). Free and open source; no activation. Never commit secrets or private keys.
 
-**CI rule:** GitHub Actions build on every push to `main` (moves `latest`) and on `release/*` tags. See **AGENTS.md** → “Packaging and releases”.
+**CI rule:** GitHub Actions build on every push to `main` (moves the `snapshot` pre-release) and on `release/*` tags (becomes the latest release). See **AGENTS.md** → “Packaging and releases”.
 
 ## Commits, history, secrets and licence (all agents: Claude, ChatGPT/Codex, Cursor, Copilot, Gemini)
 

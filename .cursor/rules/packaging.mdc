@@ -15,6 +15,6 @@ Details: **AGENTS.md** → “Packaging and releases”.
 
 - Windows: `--onedir --noconsole --version-file`, add `web` and `config`, zip the folder (`TempleAccounts-windows.zip`). Never onefile, never UPX; CI compiles the bootloader. `--name` must be `TempleAccounts` (no dots). Rename the folder after build for `release/x.y.z`. Mac: `--onedir --windowed` `.app` only. **Never** onefile+windowed. Ad-hoc `codesign --sign -`. No local zip, no `.command`. CI zips the `.app` with `ditto` because GitHub Releases cannot attach a folder.
 - Frozen Mac: `configure_stdio()` before any print. `app_dir()` is the folder **containing** the `.app`. `NSSupportsAutomaticTermination` / `SuddenTermination` false. Open Chrome when installed.
-- Push to `main` → **Build apps** → `latest` (`TempleAccounts.exe`, `TempleAccounts.app.zip`).
+- Push to `main` → **Build apps** → `snapshot` pre-release (`TempleAccounts.exe`, `TempleAccounts.app.zip`).
 - CI rule: app builds run on pushes to `main`, versioned releases on `release/*` tags; every job has an `if:` guard on its ref.
 - Tag `release/x.y.z` (the tag name is the version) → **Release versioned apps** → `TempleAccounts-x.y.z.exe` and `TempleAccounts-x.y.z.app.zip`. Do not fold this into the latest workflow.
