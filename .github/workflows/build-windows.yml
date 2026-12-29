@@ -1,0 +1,170 @@
+name: Build apps
+
+# CI rule (AGENTS.md "Packaging and releases"): this repo is private, and a full
+# build (Windows 2x + macOS 10x minutes) is expensive. It runs only from
+# `release/**` branches, never from `main`, PRs or other branches; every job
+# is guarded the same way so a manual dispatch elsewhere does nothing.
+on:
+  push:
+    branches: ["release/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    if: startsWith(github.ref, 'refs/heads/release/')
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install and build
+        shell: pwsh
+        run: |
+          python -m venv .venv
+          (Get-Content requirements.txt) | Where-Object { $_ -notmatch '^pyinstaller' } | Set-Content req-nopyi.txt
+          .\.venv\Scripts\pip install -r req-nopyi.txt
+          # Compile PyInstaller's bootloader here (MSVC is on the runner): the prebuilt one is what antivirus engines flag.
+          .\.venv\Scripts\pip install --no-binary pyinstaller "pyinstaller==6.14.2"
+          if ($LASTEXITCODE -ne 0) { .\.venv\Scripts\pip install "pyinstaller==6.14.2" }
+          .\.venv\Scripts\python scripts/version.py stamp   # version = branch name release/X.Y.Z
+          .\.venv\Scripts\python scripts/make_version_info.py version_info.txt
+          .\.venv\Scripts\pyinstaller --noconfirm --clean --onedir --noconsole --name TempleAccounts --version-file version_info.txt --hidden-import openpyxl.cell._writer --add-data "web;web" app.py
+          if (-not (Test-Path dist\TempleAccounts\TempleAccounts.exe)) { throw "exe was not built" }
+          Compress-Archive -Path dist\TempleAccounts -DestinationPath dist\TempleAccounts-windows.zip -Force
+          Get-ChildItem dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-exe
+          path: dist/TempleAccounts-windows.zip
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Build Microsoft Store package (unsigned .msix; the Store signs it)
+        shell: pwsh
+        env:
+          MSIX_IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
+          MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+          MSIX_PUBLISHER_DISPLAY: ${{ vars.MSIX_PUBLISHER_DISPLAY }}
+        run: |
+          .\.venv\Scripts\pip install pillow
+          .\.venv\Scripts\python scripts/make_msix.py dist/TempleAccounts dist/TempleAccounts.msix
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-msix
+          path: dist/TempleAccounts.msix
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Build single-file installer (Setup.exe)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; }
+          if (-not (Test-Path $iscc)) { throw "Inno Setup not found" }
+          $ver = (.\.venv\Scripts\python scripts/version.py).Trim()
+          & $iscc "/DAppVersion=$ver" "/DSourceDir=$PWD\dist\TempleAccounts" "/DOutName=TempleAccounts-Setup" packaging\windows\TempleAccounts.iss
+          if (-not (Test-Path "dist\TempleAccounts-Setup.exe")) { throw "installer not built" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-setup
+          path: dist/TempleAccounts-Setup.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  macos:
+    if: startsWith(github.ref, 'refs/heads/release/')
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install and build
+        run: |
+          set -x
+          chmod +x build-mac.sh
+          ./build-mac.sh
+          test -d dist/TempleAccounts.app
+          # GitHub artifacts/releases cannot attach a .app folder; zip on macOS so the bundle stays intact.
+          ditto -c -k --keepParent dist/TempleAccounts.app dist/TempleAccounts.app.zip
+          test -f dist/TempleAccounts.app.zip
+          ls -la dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-app
+          path: dist/TempleAccounts.app.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  linux:
+    if: startsWith(github.ref, 'refs/heads/release/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build .deb
+        run: |
+          pip install pillow
+          packaging/linux/build-deb.sh dist
+          mv dist/temple-accounts_*_all.deb dist/TempleAccounts-linux.deb
+          ls -la dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-deb
+          path: dist/TempleAccounts-linux.deb
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    if: startsWith(github.ref, 'refs/heads/release/')
+    needs: [windows, macos, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: dist
+      - name: Check artifacts
+        run: |
+          ls -la dist
+          test -f dist/TempleAccounts-windows.zip
+          test -f dist/TempleAccounts-Setup.exe
+          test -f dist/TempleAccounts.msix
+          test -f dist/TempleAccounts.app.zip
+          test -f dist/TempleAccounts-linux.deb
+      - name: Publish downloadable release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Latest apps
+          target_commitish: ${{ github.sha }}
+          make_latest: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/TempleAccounts-windows.zip
+            dist/TempleAccounts-Setup.exe
+            dist/TempleAccounts.msix
+            dist/TempleAccounts.app.zip
+            dist/TempleAccounts-linux.deb
+          body: |
+            Download from Assets below.
+
+            **Windows installer (recommended offline download):** [TempleAccounts-Setup.exe](https://github.com/${{ github.repository }}/releases/latest/download/TempleAccounts-Setup.exe)
+
+            **Windows, no admin rights (zip):** [TempleAccounts-windows.zip](https://github.com/${{ github.repository }}/releases/latest/download/TempleAccounts-windows.zip) (unzip the whole folder, then double-click **TempleAccounts.exe** inside it)
+
+            **Microsoft Store package:** TempleAccounts.msix is for the Store submission (Partner Center). It is unsigned and cannot be installed directly; end users get the app from the Store or the Setup.exe above.
+
+            **Mac (Apple Silicon):** [TempleAccounts.app.zip](https://github.com/${{ github.repository }}/releases/latest/download/TempleAccounts.app.zip)
+            Unzip and move **TempleAccounts.app** to Applications (or any folder). First open: if macOS says it cannot be verified, go to System Settings → Privacy & Security → **Open Anyway**, or run `xattr -dr com.apple.quarantine /path/to/TempleAccounts.app` once in Terminal. This build is ad-hoc signed (no Apple Developer ID).
+
+            **Linux (Ubuntu/Debian/Mint):** [TempleAccounts-linux.deb](https://github.com/${{ github.repository }}/releases/latest/download/TempleAccounts-linux.deb). Install: `sudo apt install ./TempleAccounts-linux.deb`, then open **Temple Accounts** from the app menu. Data is kept in `~/Documents/Temple Accounts`.
+
+            The app opens in its own window. Data is stored in `data/` next to the app (Windows/Mac) or `~/Documents/Temple Accounts` when that folder is read-only (Store, Linux).

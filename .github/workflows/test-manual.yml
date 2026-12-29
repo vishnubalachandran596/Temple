@@ -1,0 +1,55 @@
+name: Run tests
+
+# Hand-started only. No push, pull request or schedule, so it can be run from
+# main before a release branch is cut, and it never spends minutes by itself.
+# Release builds do not run this. It does not build apps.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: tests-manual-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: |
+          python -m pip install openpyxl pytest playwright
+          python -m playwright install --with-deps chromium
+      - name: Run every test and print the results
+        run: |
+          # Run both suites even when one fails, then print every result at the end of this step.
+          set +e
+          python -m pytest tests -v --tb=short > pytest.log
+          PY=$?
+          python tests_ui/test_donation_view.py > donation.log 2>&1
+          UI=$?
+          python tests_ui/test_front.py > front.log 2>&1
+          FRONT=$?
+          {
+            echo "## Test results"
+            echo ""
+            echo '```'
+            cat pytest.log
+            echo '```'
+            echo ""
+            cat donation.log
+            cat front.log
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo ""
+          echo "========== TEST RESULTS =========="
+          cat pytest.log
+          echo ""
+          cat donation.log
+          cat front.log
+          if [ "$PY" -eq 0 ]; then echo "pytest: PASSED"; else echo "pytest: FAILED"; fi
+          if [ "$UI" -eq 0 ]; then echo "donation view: PASSED"; else echo "donation view: FAILED"; fi
+          if [ "$FRONT" -eq 0 ]; then echo "front (real server): PASSED"; else echo "front (real server): FAILED"; fi
+          echo "=================================="
+          if [ "$PY" -ne 0 ] || [ "$UI" -ne 0 ] || [ "$FRONT" -ne 0 ]; then exit 1; fi

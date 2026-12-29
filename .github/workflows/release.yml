@@ -1,0 +1,218 @@
+name: Release versioned apps
+
+# Runs only for `release/*` tags (never from main or other branches). Every job
+# is guarded on the tag ref so a manual dispatch elsewhere does nothing.
+on:
+  push:
+    tags:
+      - "release/*"
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    if: startsWith(github.ref, 'refs/tags/release/')
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read version from tag
+        shell: bash
+        run: |
+          # The tag name is the only source of the version (release/X.Y.Z); no file in git holds it.
+          VERSION="${GITHUB_REF_NAME#release/}"
+          if ! echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "Tag ${GITHUB_REF_NAME} is not release/X.Y.Z"
+            exit 1
+          fi
+          echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install and build
+        shell: pwsh
+        run: |
+          $ver = $env:APP_VERSION
+          python -m venv .venv
+          (Get-Content requirements.txt) | Where-Object { $_ -notmatch '^pyinstaller' } | Set-Content req-nopyi.txt
+          .\.venv\Scripts\pip install -r req-nopyi.txt
+          # Compile PyInstaller's bootloader here (MSVC is on the runner): the prebuilt one is what antivirus engines flag.
+          .\.venv\Scripts\pip install --no-binary pyinstaller "pyinstaller==6.14.2"
+          if ($LASTEXITCODE -ne 0) { .\.venv\Scripts\pip install "pyinstaller==6.14.2" }
+          .\.venv\Scripts\python scripts/version.py stamp
+          .\.venv\Scripts\python scripts/make_version_info.py version_info.txt
+          # PyInstaller --name cannot contain dots (1.0.0). Build TempleAccounts, then rename the folder.
+          .\.venv\Scripts\pyinstaller --noconfirm --clean --onedir --noconsole --name TempleAccounts --version-file version_info.txt --hidden-import openpyxl.cell._writer --add-data "web;web" app.py
+          if (-not (Test-Path dist\TempleAccounts\TempleAccounts.exe)) { throw "exe was not built" }
+          Move-Item -Force dist\TempleAccounts "dist\TempleAccounts-$ver"
+          Compress-Archive -Path "dist\TempleAccounts-$ver" -DestinationPath "dist\TempleAccounts-$ver-windows.zip" -Force
+          if (-not (Test-Path "dist\TempleAccounts-$ver-windows.zip")) { throw "versioned zip missing" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-exe
+          path: dist/TempleAccounts-${{ env.APP_VERSION }}-windows.zip
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Build Microsoft Store package (unsigned .msix; the Store signs it)
+        shell: pwsh
+        env:
+          MSIX_IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
+          MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+          MSIX_PUBLISHER_DISPLAY: ${{ vars.MSIX_PUBLISHER_DISPLAY }}
+        run: |
+          .\.venv\Scripts\pip install pillow
+          .\.venv\Scripts\python scripts/make_msix.py dist/TempleAccounts-${{ env.APP_VERSION }} dist/TempleAccounts.msix
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-msix
+          path: dist/TempleAccounts.msix
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Build single-file installer (Setup.exe)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; }
+          if (-not (Test-Path $iscc)) { throw "Inno Setup not found" }
+          $ver = $env:APP_VERSION
+          & $iscc "/DAppVersion=$ver" "/DSourceDir=$PWD\dist\TempleAccounts-$env:APP_VERSION" "/DOutName=TempleAccounts-$env:APP_VERSION-Setup" packaging\windows\TempleAccounts.iss
+          if (-not (Test-Path "dist\TempleAccounts-$env:APP_VERSION-Setup.exe")) { throw "installer not built" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-setup
+          path: dist/TempleAccounts-${{ env.APP_VERSION }}-Setup.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  macos:
+    if: startsWith(github.ref, 'refs/tags/release/')
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read version from tag
+        run: |
+          VERSION="${GITHUB_REF_NAME#release/}"
+          if ! echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "Tag ${GITHUB_REF_NAME} is not release/X.Y.Z"
+            exit 1
+          fi
+          echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install and build
+        run: |
+          set -x
+          chmod +x build-mac.sh
+          ./build-mac.sh
+          test -d dist/TempleAccounts.app
+          mv dist/TempleAccounts.app "dist/TempleAccounts-${APP_VERSION}.app"
+          codesign --force --deep --sign - "dist/TempleAccounts-${APP_VERSION}.app"
+          xattr -cr "dist/TempleAccounts-${APP_VERSION}.app" || true
+          test -d "dist/TempleAccounts-${APP_VERSION}.app"
+          ditto -c -k --keepParent "dist/TempleAccounts-${APP_VERSION}.app" "dist/TempleAccounts-${APP_VERSION}.app.zip"
+          test -f "dist/TempleAccounts-${APP_VERSION}.app.zip"
+          ls -la dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-app
+          path: dist/TempleAccounts-${{ env.APP_VERSION }}.app.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  linux:
+    if: startsWith(github.ref, 'refs/tags/release/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read version from tag
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          echo "APP_VERSION=${TAG#release/}" >> "$GITHUB_ENV"
+      - name: Build .deb
+        run: |
+          pip install pillow
+          packaging/linux/build-deb.sh dist
+          mv dist/temple-accounts_*_all.deb "dist/TempleAccounts-${APP_VERSION}-linux.deb"
+          ls -la dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-deb
+          path: dist/TempleAccounts-${{ env.APP_VERSION }}-linux.deb
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/release/')
+    needs: [windows, macos, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read version from tag
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#release/}"
+          echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: dist
+      - name: Check artifacts
+        run: |
+          ls -la dist
+          test -f "dist/TempleAccounts-${APP_VERSION}-windows.zip"
+          test -f "dist/TempleAccounts-${APP_VERSION}-Setup.exe"
+          test -f "dist/TempleAccounts.msix"
+          mv dist/TempleAccounts.msix "dist/TempleAccounts-${APP_VERSION}.msix"
+          test -f "dist/TempleAccounts-${APP_VERSION}.app.zip"
+          test -f "dist/TempleAccounts-${APP_VERSION}-linux.deb"
+      - name: Publish versioned release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ${{ env.APP_VERSION }}
+          target_commitish: ${{ github.sha }}
+          make_latest: false
+          fail_on_unmatched_files: true
+          files: |
+            dist/TempleAccounts-${{ env.APP_VERSION }}-windows.zip
+            dist/TempleAccounts-${{ env.APP_VERSION }}-Setup.exe
+            dist/TempleAccounts-${{ env.APP_VERSION }}.msix
+            dist/TempleAccounts-${{ env.APP_VERSION }}.app.zip
+            dist/TempleAccounts-${{ env.APP_VERSION }}-linux.deb
+          body: |
+            Temple Accounts ${{ env.APP_VERSION }}
+
+            Free and open source (MIT). No activation or licence key is needed.
+
+            **Windows installer (recommended offline download):** [TempleAccounts-${{ env.APP_VERSION }}-Setup.exe](https://github.com/${{ github.repository }}/releases/download/release%2F${{ env.APP_VERSION }}/TempleAccounts-${{ env.APP_VERSION }}-Setup.exe)
+
+            **Windows, no admin rights (zip):** [TempleAccounts-${{ env.APP_VERSION }}-windows.zip](https://github.com/${{ github.repository }}/releases/download/release%2F${{ env.APP_VERSION }}/TempleAccounts-${{ env.APP_VERSION }}-windows.zip) (unzip the whole folder, then double-click **TempleAccounts.exe** inside it)
+
+            **Microsoft Store package:** TempleAccounts-${{ env.APP_VERSION }}.msix is the unsigned package submitted to Partner Center. It cannot be installed directly; end users use the Store or the Setup.exe.
+
+            **Mac (Apple Silicon):** [TempleAccounts-${{ env.APP_VERSION }}.app.zip](https://github.com/${{ github.repository }}/releases/download/release%2F${{ env.APP_VERSION }}/TempleAccounts-${{ env.APP_VERSION }}.app.zip)
+            Unzip and move **TempleAccounts-${{ env.APP_VERSION }}.app** to Applications (or any folder). First open: if macOS says it cannot be verified, go to System Settings → Privacy & Security → **Open Anyway**, or run `xattr -dr com.apple.quarantine /path/to/TempleAccounts-${{ env.APP_VERSION }}.app` once in Terminal. This build is ad-hoc signed (no Apple Developer ID).
+
+            The app opens in its own window. Data is stored in `data/` next to the app (Windows/Mac) or `~/Documents/Temple Accounts` when that folder is read-only (Store, Linux).
+
+            **Linux (Ubuntu/Debian/Mint):** [TempleAccounts-${{ env.APP_VERSION }}-linux.deb](https://github.com/${{ github.repository }}/releases/download/release%2F${{ env.APP_VERSION }}/TempleAccounts-${{ env.APP_VERSION }}-linux.deb). Install: `sudo apt install ./TempleAccounts-${{ env.APP_VERSION }}-linux.deb`.
+
+      # Only the two newest versions keep their files. Release pages and tags stay; `latest` is never touched.
+      - name: Remove files from older versioned releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq '.[] | select(.tag_name | test("^release/[0-9]+\\.[0-9]+\\.[0-9]+$")) | .tag_name' \
+            | sort -rV | tail -n +3 > old.txt
+          while read -r tag; do
+            gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" --jq '.assets[].id' \
+              | while read -r id; do
+                  echo "deleting asset ${id} of ${tag}"
+                  gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${id}"
+                done
+          done < old.txt

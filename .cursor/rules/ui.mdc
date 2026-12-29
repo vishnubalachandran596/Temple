@@ -1,0 +1,17 @@
+---
+description: Temple Accounts vanilla UI — combo, i18n, header, autosave
+globs: web/**
+alwaysApply: false
+---
+
+# UI (`web/`)
+
+Details: **AGENTS.md** → “Product rules” and “UI conventions”.
+
+- Searchable **combo**, not native `<select>`. One `.combo-list` on `document.body`, `position: fixed`, `z-index: 5000`. Never inside `.table-wrap`.
+- Pick on pointerup; defer `onChange`; do not fire unless the id changed. After pick, show the chosen id. `mergeById` so Save/rerender does not drop the live row. Do not remount `#flt-lang` if `dataset.id` already matches `settings.language`.
+- Pivot values live in JS `filters`. Language is `state.settings.language`. Do not read `$("flt-lang").value`.
+- Chrome stays English (`data-i18n`). Malayalam is sheet **content** (`nameMl`, person display). Temple title: double-click `#temple-title`.
+- Compact header: export icon, Open, quit ×. No Save / Backup / Restore. Autosave ~400ms; clash rows `.row-bad` block save.
+- Date range From/To filters views and Export only; storage keeps all rows. Order amount from pooja price, read-only.
+- BroadcastChannel `temple-accounts` for a single tab. Bump `?v=` on js/css after edits. Verify in the browser, not a screenshot.

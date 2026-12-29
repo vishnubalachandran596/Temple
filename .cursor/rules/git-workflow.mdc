@@ -1,0 +1,12 @@
+---
+description: Temple Accounts — commit and push main only; no PRs or side branches
+alwaysApply: true
+---
+
+# Git workflow
+
+- **Branch:** do all work on **`main`**. Do not create feature branches or open pull requests unless the user explicitly asks for a branch or PR in that message.
+- **Before coding:** follow `.cursor/rules/memory-and-sync.mdc` (Mem0 + `git fetch` / `git pull origin main`).
+- **After changes:** commit on `main` and **`git push origin main`** when the user requests a change or when finishing that work. Never force-push `main`, except an owner-requested history reset.
+- **Cleanup:** do not leave `cursor/*` or other task branches on the remote; delete them after pushing the same commits to `main`.
+- **Releases:** versioned builds still use `release/**` branches and `release/x.y.z` tags per **AGENTS.md** — that is separate from day-to-day app commits on `main`.
